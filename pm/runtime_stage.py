@@ -12,7 +12,15 @@ from pm.package import InstallError
 
 # The staged interpreter imports a handful of pure-python wheels on a cold file cache;
 # Windows file scanning makes that slower than the 30 s that bounds a hang elsewhere.
-_VALIDATION_TIMEOUT = int(os.environ.get("HERMES_PM_VALIDATE_TIMEOUT", "180" if os.name == "nt" else "30"))
+def _validation_timeout() -> int:
+    """Resolved per call so a launch profile can set it after import (health HX005)."""
+    raw = os.environ.get("HERMES_PM_VALIDATE_TIMEOUT", "").strip()  # health: allow HX002 -- per-machine bound on the staged-interpreter probe, read at call time
+    if not raw:
+        return 180 if os.name == "nt" else 30
+    try:
+        return max(10, int(raw))
+    except ValueError:
+        return 180 if os.name == "nt" else 30
 
 
 def stage_runtime(uv: Path, python: Path, destination: Path, *,
@@ -49,7 +57,7 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     checked = subprocess.run(
         [str(environment.executable), "-I", "-B", "-c",
          "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
-        env=env, capture_output=True, text=True, timeout=_VALIDATION_TIMEOUT,
+        env=env, capture_output=True, text=True, timeout=_validation_timeout(),
         check=False,
     )
     if checked.returncode:

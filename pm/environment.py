@@ -74,7 +74,18 @@ _GIT_PERMANENT_MARKERS = ("does not appear to be a git repository", "repository 
                           "http 403", "http 404", "certificate")
 GIT_FETCH_ATTEMPTS = 3
 _BOX_GLYPHS = "\u2502\u2503\u2506\u250a\u254e\u257f"
-_VENV_TIMEOUT = int(os.environ.get("HERMES_PM_VENV_TIMEOUT", "600" if os.name == "nt" else "120"))
+
+
+def _venv_timeout() -> int:
+    """Bounds `uv venv`: a cold, Defender-scanned Windows box needs minutes where Linux needs
+    seconds. Resolved per call so a launch profile can set it after import (health HX005)."""
+    raw = os.environ.get("HERMES_PM_VENV_TIMEOUT", "").strip()  # health: allow HX002 -- per-machine bound on `uv venv`, read at call time; not a behaviour switch
+    if not raw:
+        return 600 if os.name == "nt" else 120
+    try:
+        return max(30, int(raw))
+    except ValueError:
+        return 600 if os.name == "nt" else 120
 
 
 def _unwrapped(text: str) -> str:
@@ -603,7 +614,7 @@ class PythonEnvironment:
         result = self._run(
             ["venv", "--relocatable", "--no-project", "--no-config",
              "--python", str(self.python), str(self.destination)],
-            cwd=self.destination.parent, timeout=_VENV_TIMEOUT,
+            cwd=self.destination.parent, timeout=_venv_timeout(),
         )
         if result.returncode:
             raise InstallError("venv", f"uv venv failed: {result.stderr[-600:]}")
