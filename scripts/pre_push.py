@@ -49,6 +49,19 @@ from scripts.code_health.scope import (
 
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# The snapshot `scripts/check` lane is minutes-long on a busy machine; a hard-coded 900 s
+# timeout killed whole pushes with a bare traceback. Override with HERMES_PREPUSH_TIMEOUT.
+_PREPUSH_TIMEOUT_DEFAULT = 1800
+
+
+def _prepush_timeout() -> int:
+    raw = os.environ.get("HERMES_PREPUSH_TIMEOUT", "").strip()
+    if not raw:
+        return _PREPUSH_TIMEOUT_DEFAULT
+    try:
+        return max(60, int(raw))
+    except ValueError:
+        return _PREPUSH_TIMEOUT_DEFAULT
 # Blocking checks in scripts/check that the fast pre-push path covers (scoped or trigger-gated).
 # Any check in scripts/check outside this set (e.g. `ty`) is reported via `not run: ...`.
 _COVERED_CHECK_NAMES = frozenset(
@@ -753,14 +766,23 @@ def _judge_commit_snapshot(
         else:
             run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
             run_env["GIT_DIR"] = git_dir
-            proc = subprocess.run(
-                check_argv,
-                cwd=tree_dir,
-                env=run_env,
-                stdin=subprocess.DEVNULL,
-                timeout=900,
-                check=False,
-            )
+            timeout = _prepush_timeout()
+            try:
+                proc = subprocess.run(
+                    check_argv,
+                    cwd=tree_dir,
+                    env=run_env,
+                    stdin=subprocess.DEVNULL,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                print(
+                    f"pre-push: snapshot check exceeded {timeout}s and was killed; "
+                    f"re-run with HERMES_PREPUSH_TIMEOUT=<seconds> or push with --no-verify",
+                    file=sys.stderr,
+                )
+                return 1
             check_rc = proc.returncode
         js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
         return check_rc if check_rc != 0 else js_rc

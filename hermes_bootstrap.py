@@ -51,7 +51,7 @@ except ModuleNotFoundError:  # pragma: no cover - exercised by test_hermes_boots
         name = "happy_eyeballs"
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
         spec = importlib.util.spec_from_file_location(name, path)
-        if spec is None or spec.loader is None:
+        if spec is None or spec.loader is None or not os.path.exists(path):
             raise ImportError(f"cannot load {path}")
         module = importlib.util.module_from_spec(spec)
         sys.modules.setdefault(name, module)

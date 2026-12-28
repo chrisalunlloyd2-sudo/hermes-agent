@@ -73,6 +73,14 @@ _GIT_PERMANENT_MARKERS = ("does not appear to be a git repository", "repository 
                           "returned error: 401", "returned error: 403", "returned error: 404", "http 401",
                           "http 403", "http 404", "certificate")
 GIT_FETCH_ATTEMPTS = 3
+_BOX_GLYPHS = "\u2502\u2503\u2506\u250a\u254e\u257f"
+
+
+def _unwrapped(text: str) -> str:
+    """Join uv's box-drawn line wrapping: a long URL wraps inside the backticks it is quoted in, and a
+    message wraps after any word, so a marker such as ``failed to connect to`` can straddle two lines."""
+    return " ".join(text.translate({ord(glyph): ord(" ") for glyph in _BOX_GLYPHS}).split())
+
 
 # The index omitted upload times (no PEP 700 metadata), so the release-age cutoff
 # cannot date the file. uv words it as "no solution", but the index is at fault,
@@ -169,7 +177,8 @@ def git_fetch_failure(output: str) -> str | None:
     (a resolver or build error, a bad URL, a missing repository)."""
     import re
 
-    lowered = output.lower()
+    text = _unwrapped(output)
+    lowered = text.lower()
     if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
         return None
     if not any(marker in lowered for marker in _GIT_FETCH_MARKERS):
@@ -179,7 +188,7 @@ def git_fetch_failure(output: str) -> str | None:
         return None
     if not any(marker in diagnostics for marker in _GIT_NETWORK_MARKERS):
         return None
-    found = re.search(r"(?:https?|ssh|file)://[^\s'\"`@]+", output)
+    found = re.search(r"(?:https?|ssh|file)://[^\s'\"`@]+", text)
     return found.group(0) if found else "a git repository"
 
 
@@ -226,14 +235,6 @@ def download_timed_out(output: str) -> str | None:
     """The package uv gave up downloading on its own read timeout (after its retries), or None."""
     found = _DOWNLOAD_TIMEOUT.search(output or "")
     return _unwrapped(found.group(1)) if found else None
-
-
-_BOX_GLYPHS = "\u2502\u2503\u2506\u250a\u254e\u257f"
-
-
-def _unwrapped(text: str) -> str:
-    """Join uv's box-drawn line wrapping: a long URL wraps inside the backticks it is quoted in."""
-    return " ".join(text.translate({ord(glyph): ord(" ") for glyph in _BOX_GLYPHS}).split())
 
 
 def _slow_link_timeout(env: Mapping[str, str]) -> int:
