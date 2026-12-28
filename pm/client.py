@@ -91,6 +91,11 @@ _WORKER_ERRORS = {"ValueError": ValueError, "TypeError": TypeError, "KeyError": 
                   "OSError": OSError, "FileExistsError": FileExistsError,
                   "FileNotFoundError": FileNotFoundError, "PermissionError": PermissionError}
 
+#: Seconds to wait for a worker's exit once its response is in hand. Teardown is interpreter
+#: shutdown, not work: on a loaded host (8 test workers, a scanned volume) it can take longer
+#: than the work itself, and a slow goodbye must not fail an operation that already answered.
+_EXIT_GRACE = 30.0
+
 
 def _raise_worker_error(error: dict):
     """Re-raise a worker failure as the caller-side exception it names."""
@@ -289,12 +294,24 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
                     response, callback_error = _exchange(process, message, callbacks=callbacks,
                                                          pause_event=pause_event)
                     process.stdin.close()
-                    if process.wait(timeout=5):
+                    try:
+                        exited = process.wait(timeout=_EXIT_GRACE)
+                    except subprocess.TimeoutExpired:
+                        # The exchange completed: the response is the contract, the exit code is
+                        # only how a crash is noticed. A slow teardown is terminated, not failed.
+                        process.terminate()
+                        try:
+                            process.wait(timeout=_EXIT_GRACE)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                        exited = 0
+                    if exited:
                         raise InstallError("pm", "worker exited unsuccessfully")
                 finally:
                     if process.poll() is None:
                         process.terminate()
-                        process.wait(timeout=5)
+                        process.wait(timeout=_EXIT_GRACE)
     finally:
         if session is not None:
             session.lock.release()
