@@ -249,6 +249,43 @@ else
   fi
 fi
 
+# ── Single instance ─────────────────────────────────────────────────────────
+# Every invocation shares one pytest basetemp root (`hermes-pytest`) and one
+# sandboxed HERMES_HOME, so two runs observe each other's temp trees and the
+# suite reports failures that do not exist in isolation: the context-compressor
+# "63 failed" storm reproduced as 0 failed with the same three files once only
+# one run held the checkout. Claim the run with an atomic mkdir; a claim whose
+# owner is gone is stale and is taken over, so nothing needs cleaning by hand.
+# The claim is written before the final `exec`, which keeps the same pid, so
+# the recorded owner stays meaningful for the whole run.
+RUN_LOCK="$REPO_ROOT/.run_tests.lock"
+_claim_run_lock() {
+  local holder waited
+  if mkdir "$RUN_LOCK" 2>/dev/null; then
+    echo $$ > "$RUN_LOCK/pid"
+    return 0
+  fi
+  holder="$(cat "$RUN_LOCK/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    echo "▶ another run is active (pid $holder) — waiting for it" >&2
+    waited=0
+    while kill -0 "$holder" 2>/dev/null; do
+      sleep 10
+      waited=$((waited + 10))
+      if [ "$waited" -ge 7200 ]; then
+        echo "error: pid $holder has held $RUN_LOCK for 2h; remove it if that run is gone" >&2
+        exit 2
+      fi
+    done
+    rm -rf "$RUN_LOCK"
+  else
+    echo "▶ taking over a stale run claim (owner ${holder:-unknown} is gone)" >&2
+    rm -rf "$RUN_LOCK"
+  fi
+  mkdir "$RUN_LOCK" 2>/dev/null || { echo "error: could not claim $RUN_LOCK" >&2; exit 2; }
+  echo $$ > "$RUN_LOCK/pid"
+}
+_claim_run_lock
 
 # ── Live-gateway plugin (computed before we drop env) ───────────────────────
 EXTRA_PYTHONPATH=""

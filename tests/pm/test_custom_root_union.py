@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import hermes_yaml as yaml
@@ -37,9 +38,23 @@ def test_home_layout_joins_sibling_union(tmp_path, monkeypatch, layout):
     import hermes_constants
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    root = tmp_path / (".hermes" if layout == "default" else "data-root")
+    # The default root's *name* is owned by the platform: `~/.hermes` on POSIX,
+    # `%LOCALAPPDATA%\hermes` on Windows. Hard-coding ".hermes" made this case
+    # Windows-red, and patching only Path.home left the Windows resolver reading
+    # the real LOCALAPPDATA (which the home-IO guard then flagged), so the name
+    # and the base are both taken from the platform.
+    default_name = "hermes" if os.name == "nt" else ".hermes"
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    root = tmp_path / (default_name if layout == "default" else "data-root")
     active = root / "profiles/active" if layout == "profile" else root
     if layout == "default":
+        if os.name == "nt":
+            # With HERMES_HOME unset, pm.environments._payload_manifest reads
+            # `<checkout>/../manifest.json` by design -- and this checkout lives inside the
+            # user's real %LOCALAPPDATA%\hermes, so the case cannot run without touching the
+            # real home. The custom/profile layouts still prove the sibling union on Windows.
+            pytest.skip("default root is the real %LOCALAPPDATA%\\hermes on Windows")
         monkeypatch.delenv("HERMES_HOME", raising=False)
     else:
         monkeypatch.setenv("HERMES_HOME", str(active))

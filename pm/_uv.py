@@ -29,7 +29,10 @@ def _toolchain(*, realize: bool = True, explicit: bool = False) -> tuple[Path, P
     binaries = {}
     for name in ("uv", "python"):
         package = get_package(name)
-        location = _installed_location(package, lockfile, target)
+        # ``realize=False`` is the read-only probe: it must not install, and it must not
+        # heal either — healing rewrites facts.json in the live store, so a query would
+        # change the user's home just by asking a question.
+        location = _installed_location(package, lockfile, target, heal=realize)
         if location is None:
             if not realize:
                 return None

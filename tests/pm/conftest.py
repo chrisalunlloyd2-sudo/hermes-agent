@@ -25,6 +25,15 @@ def isolated_machine_home(request, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(home))
+    # PM resolves its store through HERMES_RUNTIME_DIR before any home-derived default, and
+    # several tests build real environments in it. Left unset, every worker of every run
+    # shares the machine's live `installs/` tree: generators collide, a lockfile written by
+    # one test decides another's platform, and the suite fails in whichever file loses the
+    # race (test_workspace_build_inputs passed alone and failed beside its siblings). A
+    # per-test runtime dir makes the store a fixture instead of shared machine state.
+    runtime = tmp_path / ".hermes-runtime"
+    runtime.mkdir(exist_ok=True)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(runtime))
 
 
 @pytest.fixture

@@ -100,6 +100,14 @@ class HomeIOGuard:
                 return
             resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
+            # Reading PM's tool store (`tools/…/facts.json`, the pins cache) is how a
+            # query decides which uv/python is installed; it writes nothing, and
+            # refusing it made every workspace query untestable without stubbing half
+            # of PM. A *change* to the store is still refused.
+            if not destructive:
+                for root in roots:
+                    if _within(absolute, os.path.join(root, "tools")):
+                        return
             # Resolving the root itself (get_default_hermes_root's relative_to
             # probe) reads no state; only its contents are guarded.
             if metadata and absolute in roots:
