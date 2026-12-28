@@ -110,7 +110,30 @@ store="${HERMES_RUNTIME_DIR:-$HOME/.hermes/tools}"
 entry="$store/uv-$uv_version-$target"
 uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
 
-if [ -x "$uv" ]; then
+# Existing is not the same as runnable. The packaged desktop app exports
+# HERMES_RUNTIME_DIR into the read-only WindowsApps payload, so `$uv` exists and
+# has the x bit but every exec dies with "Permission denied" — which aborted
+# every commit and push made through the lefthook hooks. Probe the binary, then
+# fall back to a uv we can actually run before downloading anything.
+if [ -x "$uv" ] && ! "$uv" --version >/dev/null 2>&1; then
+  _path_uv="$(command -v uv 2>/dev/null || true)"
+  if [ -n "$_path_uv" ] && "$_path_uv" --version >/dev/null 2>&1; then
+    echo -e "${YELLOW}!${NC} pinned uv cannot execute here (read-only payload?)" >&2
+    printf '  %s\n  using %s instead\n' "$uv" "$_path_uv" >&2
+    uv="$_path_uv"
+    _uv_from_path=true
+  else
+    echo -e "${YELLOW}!${NC} pinned uv cannot execute here — restaging into $HOME/.hermes/tools" >&2
+    printf '  %s\n' "$uv" >&2
+    store="$HOME/.hermes/tools"
+    entry="$store/uv-$uv_version-$target"
+    uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
+  fi
+fi
+
+if [ -x "$uv" ] && [ "${_uv_from_path:-false}" = true ]; then
+  echo -e "${GREEN}✓${NC} using uv from PATH ($("$uv" --version 2>/dev/null))"
+elif [ -x "$uv" ]; then
   echo -e "${GREEN}✓${NC} pinned uv found ($("$uv" --version 2>/dev/null))"
 else
   url="$(pin url)"; sha="$(pin sha256)"
