@@ -10,6 +10,24 @@ import pytest
 from pm.store import extract
 
 
+def _symlinks_available() -> bool:
+    """Creating a link on Windows needs SeCreateSymbolicLinkPrivilege (developer mode);
+    without it the extractor cannot produce the link this regression is about."""
+    if not hasattr(os, "symlink"):
+        return False
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink("target", os.path.join(tmp, "link"))
+        except OSError:
+            return False
+    return True
+
+
+_SYMLINKS = _symlinks_available()
+
+
 def _tar(tmp_path, members):
     archive = tmp_path / "pkg.tar.gz"
     with tarfile.open(archive, "w:gz") as tf:
@@ -26,6 +44,7 @@ def _tar(tmp_path, members):
     return archive
 
 
+@pytest.mark.skipif(not _SYMLINKS, reason="creating symlinks needs SeCreateSymbolicLinkPrivilege (developer mode)")
 def test_relative_symlinks_resolve_from_their_own_directory(tmp_path):
     archive = _tar(tmp_path, [("python/share/terminfo/a/adm1178", None), ("python/share/terminfo/1/1178", "../a/adm1178")])
     dest = tmp_path / "out"

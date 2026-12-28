@@ -220,8 +220,11 @@ def test_a_sealed_install_with_a_named_state_folder_still_runs_on_the_environmen
 
     code = ("import sys; from pathlib import Path; from pm.environments import activate_dependencies; "
             "activate_dependencies(Path(sys.argv[1])); import probe_package; print(probe_package.version)")
+    # HERMES_HOME must be the payload: a sibling manifest is only read where the declared home
+    # says the payload is (test_payload_manifest_home), so a foreign home would make the shipped
+    # environment invisible and turn this into a test of that gate instead of the named folder.
     process = subprocess.run([sys.executable, "-c", code, str(root)], text=True, capture_output=True, timeout=60,
-                             env={**os.environ, "HERMES_HOME": str(tmp_path / "home"),
+                             env={**os.environ, "HERMES_HOME": str(payload),
                                   "HERMES_INSTALL_STATE_DIR": str(named)}, check=False)
 
     assert process.returncode == 0, process.stderr

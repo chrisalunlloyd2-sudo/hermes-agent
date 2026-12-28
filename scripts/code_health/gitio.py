@@ -6,11 +6,27 @@ through the same functions so base and head are measured identically.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from hermes_agent.compat.paths import PathMoves, moves_from_source
+
+
+# Health measurement shells out to git per changed file; on a box with heavy git contention
+# (or Defender scanning the repo) a plain `ls-tree` can exceed two minutes.
+_GIT_TIMEOUT_DEFAULT = 300 if os.name == "nt" else 120
+
+
+def _git_timeout() -> int:
+    raw = os.environ.get("HERMES_CODE_HEALTH_GIT_TIMEOUT", "").strip()
+    if not raw:
+        return _GIT_TIMEOUT_DEFAULT
+    try:
+        return max(30, int(raw))
+    except ValueError:
+        return _GIT_TIMEOUT_DEFAULT
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -22,7 +38,7 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
-        timeout=120,
+        timeout=_git_timeout(),
         check=False,
     )
     if check and proc.returncode != 0:
@@ -173,14 +189,20 @@ def read_file(repo: Path, tree: str | None, path: str) -> str | None:
             return (repo / path).read_text(encoding="utf-8-sig", errors="replace")
         except (FileNotFoundError, IsADirectoryError):
             return None
-    proc = subprocess.run(
-        ["git", "show", f"{tree}:{path}"],
-        cwd=repo,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "show", f"{tree}:{path}"],
+            cwd=repo,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_git_timeout(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"git show {tree}:{path} timed out after {_git_timeout()}s;"
+            " raise HERMES_CODE_HEALTH_GIT_TIMEOUT"
+        ) from exc
     if proc.returncode != 0:
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.

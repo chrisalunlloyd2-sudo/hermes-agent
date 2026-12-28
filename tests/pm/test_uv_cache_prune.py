@@ -18,6 +18,12 @@ import pytest
 from pm.uv_cache_prune import prune_uv_cache_to_lock
 from scripts.bundles.native import stage_uv_cache
 
+
+# Real `uv lock`/`uv sync` work: resolving, downloading wheels over loopback and running a build
+# backend. A minute is plenty on an idle Linux CI box and routinely not enough on a loaded
+# Windows one, so the bound is per-platform and overridable instead of a hard 60.
+_UV_TIMEOUT = int(os.environ.get("HERMES_TEST_UV_TIMEOUT", "300" if os.name == "nt" else "60"))
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -232,7 +238,7 @@ def test_exact_lock_prune_runs_without_third_party_packages(tmp_path):
 
     result = subprocess.run(
         [sys.executable, "-S", "-m", "pm.build_env", "--exact-lock", "--cache", str(cache), "--lock-source", str(repo)],
-        cwd=REPO, capture_output=True, text=True, timeout=60, check=False,
+        cwd=REPO, capture_output=True, text=True, timeout=_UV_TIMEOUT, check=False,
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -320,7 +326,7 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
     try:
         locked = subprocess.run(
             [uv, "lock", "--python", sys.executable, "--index-url", index_url],
-            env=env, cwd=project, capture_output=True, text=True, timeout=60, check=False,
+            env=env, cwd=project, capture_output=True, text=True, timeout=_UV_TIMEOUT, check=False,
         )
         assert locked.returncode == 0, locked.stderr
         lock_text = (project / "uv.lock").read_text(encoding="utf-8")
@@ -329,7 +335,7 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
 
         warmed = subprocess.run(
             [uv, "sync", "--python", sys.executable, "--frozen", "--index-url", index_url],
-            env=env, cwd=project, capture_output=True, text=True, timeout=60, check=False,
+            env=env, cwd=project, capture_output=True, text=True, timeout=_UV_TIMEOUT, check=False,
         )
         assert warmed.returncode == 0, warmed.stderr
     finally:
@@ -353,13 +359,13 @@ def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_l
 
     rebuilt = subprocess.run(
         [uv, "sync", "--python", sys.executable, "--frozen", "--offline", "--index-url", index_url],
-        env=env, cwd=rebuild_workspace, capture_output=True, text=True, timeout=60, check=False,
+        env=env, cwd=rebuild_workspace, capture_output=True, text=True, timeout=_UV_TIMEOUT, check=False,
     )
     assert rebuilt.returncode == 0, rebuilt.stderr
     py = rebuild_workspace / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     probe = subprocess.run(
         [str(py), "-I", "-c", "import editable_app, runtime_dep; print(editable_app.APP_OK, runtime_dep.VALUE)"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=30,
+        cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=_UV_TIMEOUT,
     )
     assert probe.stdout.strip() == "True 42"
 
