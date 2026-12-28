@@ -84,9 +84,32 @@ EXCLUDED_DIRS = {
     ".mypy_cache",
     ".pytest_cache",
     "site-packages",
-    "apps/docs/out",  # docs app's Next static export (local build output)
     "optional-skills",  # external skills
 }
+
+# Multi-segment exclusions. These CANNOT live in EXCLUDED_DIRS: that set is
+# compared against single path components (set(path.parts), and the names in
+# os.walk's `dirs`), so an entry like "apps/docs/out" never matched anything and
+# the docs static export was scanned (and descended into) anyway.
+EXCLUDED_PATH_PREFIXES = (
+    "apps/docs/out",  # docs app's Next static export (local build output)
+)
+
+
+def _repo_rel(path) -> str:
+    """Repo-relative posix path, or '' when the path is outside the repo."""
+    try:
+        return Path(path).resolve().relative_to(REPO_ROOT).as_posix()
+    except (ValueError, OSError):
+        return ""
+
+
+def _excluded_relpath(rel_posix: str) -> bool:
+    """True when a repo-relative posix path sits at or under an excluded prefix."""
+    return any(
+        rel_posix == pfx or rel_posix.startswith(pfx + "/")
+        for pfx in EXCLUDED_PATH_PREFIXES
+    )
 
 # File globs we never scan (beyond the dirs above).
 EXCLUDED_SUFFIXES = {
@@ -520,17 +543,24 @@ FOOTGUNS: list[Footgun] = [
 
 def should_scan_file(path: Path) -> bool:
     """Return True if this file is in scope for the checker."""
-    # Skip the excluded dirs
+    # Skip the excluded dirs. EXCLUDED_DIRS holds single path *components*, so
+    # multi-segment entries (apps/docs/out) live in EXCLUDED_PATH_PREFIXES --
+    # comparing them against `set(path.parts)` can never match.
     parts = set(path.parts)
     if parts & EXCLUDED_DIRS:
+        return False
+    # Repo-relative path when possible; a path passed explicitly from outside
+    # the repo has no prefix/FILE exclusions to apply and relative_to() would
+    # raise ValueError there.
+    posix = _repo_rel(path) or path.name
+    if _excluded_relpath(posix):
         return False
     # Skip excluded suffixes
     for suffix in EXCLUDED_SUFFIXES:
         if str(path).endswith(suffix):
             return False
     # Skip self and docs that intentionally mention the patterns
-    rel = path.relative_to(REPO_ROOT).as_posix()
-    if original_path(rel) in EXCLUDED_FILES:
+    if original_path(posix) in EXCLUDED_FILES:
         return False
     # Only scan text files (rough heuristic — .py, .md, .sh, .ps1, .yaml, etc.)
     if path.suffix in {".py", ".pyw", ".pyi"}:
@@ -547,8 +577,15 @@ def iter_files(paths: Iterable[Path]) -> Iterable[Path]:
                 yield p
         elif p.is_dir():
             for root, dirs, files in os.walk(p):
-                # prune excluded dirs in-place for speed
-                dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
+                # prune excluded dirs in-place for speed; multi-segment
+                # exclusions (apps/docs/out) have to be matched as a path,
+                # not as a single component
+                rel_root = _repo_rel(root)
+                dirs[:] = [
+                    d for d in dirs
+                    if d not in EXCLUDED_DIRS
+                    and not _excluded_relpath(f"{rel_root}/{d}" if rel_root else d)
+                ]
                 for fname in files:
                     fpath = Path(root) / fname
                     if should_scan_file(fpath):
@@ -939,7 +976,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--all",
         action="store_true",
-        help="Scan the full repository (hermes_cli/, gateway/, tools/, cron/, etc.).",
+        help=(
+            "Scan all product roots (ALL_ROOTS). Not the whole tree: tests/, "
+            "skills/ and other exempt trees hold deliberately bad code, so "
+            "name them explicitly if you want them audited."
+        ),
     )
     p.add_argument(
         "--diff",
@@ -977,7 +1018,7 @@ def _scan_and_format(
         text = read_text(path) if read_text is not None else None
         matches = scan_file(path, FOOTGUNS, text=text)
         for lineno, line, fg in matches:
-            rel = path.relative_to(root).as_posix()
+            rel = _repo_rel(path) or path.as_posix()
             out_lines.append(f"{rel}:{lineno}: [{fg.name}]")
             out_lines.append(f"    {line.strip()}")
             out_lines.append(f"    — {fg.message}")
