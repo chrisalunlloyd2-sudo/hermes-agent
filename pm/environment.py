@@ -225,7 +225,15 @@ _SLOW_LINK_TIMEOUT_S = 120
 def download_timed_out(output: str) -> str | None:
     """The package uv gave up downloading on its own read timeout (after its retries), or None."""
     found = _DOWNLOAD_TIMEOUT.search(output or "")
-    return found.group(1) if found else None
+    return _unwrapped(found.group(1)) if found else None
+
+
+_BOX_GLYPHS = "\u2502\u2503\u2506\u250a\u254e\u257f"
+
+
+def _unwrapped(text: str) -> str:
+    """Join uv's box-drawn line wrapping: a long URL wraps inside the backticks it is quoted in."""
+    return " ".join(text.translate({ord(glyph): ord(" ") for glyph in _BOX_GLYPHS}).split())
 
 
 def _slow_link_timeout(env: Mapping[str, str]) -> int:

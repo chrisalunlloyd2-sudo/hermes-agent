@@ -297,14 +297,23 @@ def _without_release_age(text: str) -> str:
 # packaging.markers.default_environment(), computed by the target interpreter itself; stdlib
 # only, because that interpreter need not have packaging installed.
 _MARKER_ENVIRONMENT_PROBE = """
-import json, os, platform, sys
+import json, os, platform, sys, sysconfig
 v = sys.implementation.version
 level = "" if v.releaselevel == "final" else f"{v.releaselevel[0]}{v.serial}"
+# ``platform.machine()`` is ``%PROCESSOR_ARCHITECTURE%`` on Windows, so it is empty whenever the
+# caller scrubs the environment (uv sync via a sanitised launcher does); fall back to the
+# platform triple rather than emitting an empty machine no interpreter ever matches.
+_pf = sysconfig.get_platform().split("-")
+machine = platform.machine() or {
+    "win": {"amd64": "AMD64", "arm64": "ARM64", "x86": "x86"},
+    "macosx": {"arm64": "arm64", "x86_64": "x86_64"},
+    "linux": {"x86_64": "x86_64", "aarch64": "aarch64", "armv7l": "armv7l", "i686": "i686"},
+}.get(_pf[0], {}).get("-".join(_pf[1:]), "")
 print(json.dumps({
     "implementation_name": sys.implementation.name,
     "implementation_version": f"{v.major}.{v.minor}.{v.micro}{level}",
     "os_name": os.name,
-    "platform_machine": platform.machine(),
+    "platform_machine": machine,
     "platform_release": platform.release(),
     "platform_system": platform.system(),
     "platform_version": platform.version(),
@@ -348,6 +357,38 @@ def _target_environment(python: Path) -> dict[str, str]:
     return dict(_TARGET_ENVIRONMENTS[key])
 
 
+# uv compares ``platform_machine`` against its own architecture names, not the spelling PEP 508
+# reports on every OS: Windows CPython says ``AMD64`` where uv says ``x86_64``, macOS says
+# ``arm64`` where uv says ``aarch64``. An ``==`` on either spelling is *not* a member of uv's
+# current platform, so ``uv sync`` refuses the generation with "The current Python platform is
+# not compatible with the lockfile's supported environments"; ``in`` over both spellings is.
+_MACHINE_SPELLINGS: dict[str, tuple[str, ...]] = {
+    "amd64": ("AMD64", "x86_64"),
+    "x86_64": ("x86_64", "AMD64"),
+    "arm64": ("ARM64", "aarch64"),
+    "aarch64": ("aarch64", "ARM64"),
+    "x86": ("x86", "i686"),
+    "i686": ("i686", "x86"),
+}
+
+
+def _host_environment(target: Mapping[str, str]) -> str | None:
+    """The marker expression selecting *target*'s platform, or None when it is not known."""
+    sys_platform = (target.get("sys_platform") or "").strip()
+    if not sys_platform:
+        return None
+    selectors = [f"sys_platform == {sys_platform!r}"]
+    machine = (target.get("platform_machine") or "").strip()
+    if machine:
+        spellings = _MACHINE_SPELLINGS.get(machine.lower(), (machine,))
+        if len(spellings) == 1:
+            # A substring match against a single name would also admit longer names ("x86" in
+            # "x86_64"); pad the list so only the exact name is a member.
+            spellings = (machine, f"{machine}-only")
+        selectors.append(f"platform_machine in {' '.join(spellings)!r}")
+    return " and ".join(selectors)
+
+
 def _solve_only_for(uv_policy: dict, target: Mapping[str, str]) -> None:
     """Narrow ``tool.uv.environments`` to the platform of the interpreter that installs the generation.
 
@@ -358,7 +399,9 @@ def _solve_only_for(uv_policy: dict, target: Mapping[str, str]) -> None:
     ``_target_environment``); only core's committed lock has to cover every platform, and it
     never passes through here.
     """
-    host = f"sys_platform == {target['sys_platform']!r} and platform_machine == {target['platform_machine']!r}"
+    host = _host_environment(target)
+    if host is None:
+        return
     uv_policy["environments"] = [f"({entry}) and {host}" for entry in uv_policy.get("environments") or []] or [host]
 
 
