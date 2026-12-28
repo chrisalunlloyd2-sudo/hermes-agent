@@ -52,7 +52,7 @@ _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The snapshot `scripts/check` lane is minutes-long on a busy machine; a hard-coded 900 s
 # timeout killed whole pushes with a bare traceback. Override with HERMES_PREPUSH_TIMEOUT.
 _PREPUSH_TIMEOUT_DEFAULT = 1800
-_PREPUSH_JOB_TIMEOUT_DEFAULT = 600
+_PREPUSH_JOB_TIMEOUT_DEFAULT = 1800
 
 
 def _prepush_timeout() -> int:

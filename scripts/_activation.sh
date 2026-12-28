@@ -184,11 +184,9 @@ hermes_ensure_env() {
     if script="$(hermes_compose_env "$repo" sh 2>/dev/null)" && [ -n "$script" ]; then
         # A record inherited from the packaged app names an interpreter under
         # Programs\WindowsApps, which cannot execute anything outside the app; that
-        # environment must be replaced by a sync, never reused. Only the activation
-        # record is inspected — PATH always holds Program Files directories.
-        case $(printf '%s\n' "$script" | grep -m1 -E '^(export )?__HERMES_ACTIVATED=') in
-            *WindowsApps*|*"Program Files"*) script= ;;
-        esac
+        # environment must be replaced by a sync, never reused. Only a WindowsApps
+        # path is disqualifying — PATH always holds legitimate Program Files entries.
+        case $script in *WindowsApps*) script= ;; esac
     fi
     if [ -n "${script:-}" ]; then
         if ( hermes_apply_env "$script" && hermes_activation_current "$repo" ); then
