@@ -464,7 +464,10 @@ class TestHappyEyeballsSocketConnect:
         import urllib3.util.connection as urllib3_connection
 
         hb = _fresh_import()
-        assert socket.create_connection.__module__ == hb.__name__
+        # The racer lives in happy_eyeballs.py; the bootstrap re-exports it and installs it on import.
+        assert getattr(socket.create_connection, "_hermes_happy_eyeballs", False)
+        assert socket.create_connection.__module__ == "happy_eyeballs"
+        assert hb.install_happy_eyeballs_socket_connect.__module__ == "happy_eyeballs"
         # urllib3 keeps its own serial connect walker; it is patched once imported (lazily).
         assert getattr(urllib3_connection.create_connection, "_hermes_happy_eyeballs", False)
         # Re-importing the bootstrap (or importing it after urllib3) never wraps the racer twice.

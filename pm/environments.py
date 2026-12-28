@@ -198,6 +198,16 @@ def record_activation_inputs(stamps: Path, mtimes: dict[str, int], project_root:
         os.utime(stamp, ns=(mtime, mtime))
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    """Lexical equality of two paths, without resolve(): probing a protected tree just to
+    compare names is the cost this check exists to avoid."""
+    try:
+        return (os.path.normcase(os.path.abspath(left))
+                == os.path.normcase(os.path.abspath(right)))
+    except (OSError, ValueError):
+        return False
+
+
 def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
     """The manifest of the sealed payload whose tree is the resolved *root*, with the
     payload directory its entries resolve from, or ``None``.
@@ -207,8 +217,17 @@ def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
     Every install asks, so a ``manifest.json`` that some other tool left beside a
     checkout, or one with a mistyped field, must read as "not a payload", never as an
     error. Readers then take each field with ``.get`` and treat an absent one as unset.
+    A process that named another ``HERMES_HOME`` has declared that the home beside this
+    tree is not its own, so the sibling manifest is not this payload's either: a source
+    checkout that happens to live inside the real installed home must not be read there.
+    The in-tree manifest still counts -- the Docker in-place assembly sets ``HERMES_HOME``
+    to the tree's own root.
     """
-    for path in (root.parent / "manifest.json", root / "manifest.json"):
+    candidates = [root / 'manifest.json']
+    home = os.environ.get('HERMES_HOME')
+    if not home or _same_path(Path(home), root.parent):
+        candidates.insert(0, root.parent / 'manifest.json')
+    for path in candidates:
         try:
             manifest = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):

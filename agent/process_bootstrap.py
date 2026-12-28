@@ -4,7 +4,7 @@ Lazy OpenAI SDK import (``_OpenAIProxy`` keeps ``isinstance`` and
 ``patch("agent.process_bootstrap.OpenAI")`` working), crash-resistant stdio
 (``_SafeWriter``), env-only HTTP proxy resolution, and the httpcore backend that
 runs sync httpx connects through the process-wide Happy Eyeballs racer
-(``hermes_bootstrap``).
+(``happy_eyeballs``).
 """
 
 from __future__ import annotations
@@ -16,12 +16,23 @@ import sys
 import threading
 from typing import Any, Optional
 
-from hermes_bootstrap import _happy_eyeballs_create_connection
+# happy_eyeballs, not hermes_bootstrap: building an HTTP client must not drag in the launcher's
+# import-time duties (recovering a half-finished move, activating the dependency environment),
+# which probe the install home on every client construction.
+from happy_eyeballs import (
+    _happy_eyeballs_create_connection,
+    install_happy_eyeballs_socket_connect,
+)
 from utils import base_url_hostname, normalize_proxy_url
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy
 from agent.thread_scoped_output import _ThreadRoutingStream
 
 logger = logging.getLogger(__name__)
+
+# Importing hermes_bootstrap used to install the racer as a side effect of this import; installing it
+# here keeps the coverage (socket.create_connection, urllib3/requests -- the model catalog fetch) in a
+# process that never loads the launcher module. Idempotent.
+install_happy_eyeballs_socket_connect()
 
 
 _OPENAI_CLS_CACHE = None
