@@ -266,9 +266,10 @@ def test_missing_or_unreadable_base_environment_fails_conservatively(tmp_path):
 
 
 def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path, monkeypatch):
-    # A sibling manifest is only this payload's when the process has not declared another
-    # home; the real environment here does, so the test must speak for the sealed install.
-    monkeypatch.delenv("HERMES_HOME", raising=False)
+    # A sibling manifest is only this payload's when the process declares this payload as
+    # its home; the real environment names the installed home, so the test must point at
+    # the payload's own directory or the manifest is (rightly) ignored.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "payload"))
     wheels = tmp_path / "wheels"
     wheels.mkdir()
     _fixtures._wheel(wheels, "corepkg", "1.2.0")
@@ -324,7 +325,7 @@ def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path
 def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path, monkeypatch):
     """A Windows payload packs pure-Python SDKs (openai, ...) into ``<pkg>.hpkg`` archives that
     ``_hermes_hpkg.pth`` puts on ``sys.path``, so their metadata leaves the loose site-packages."""
-    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "payload"))
     from scripts.bundles.hpkg_packages import HPKG_PTH_NAME, pack_site_package_hpkg
 
     wheels = tmp_path / "wheels"
@@ -538,7 +539,6 @@ def test_incompatible_requires_python_with_core_satisfied_dep_is_still_refused_a
 def test_sealed_bundle_first_launch_default_plugin_skips_uv_and_cache_seed(tmp_path, monkeypatch):
     """On a sealed bundle with baked store facts and payload_venv, enabling a core-satisfied plugin
     must skip Venv.apply and never touch uv_cache_dir() (zero uv-cache seed copy)."""
-    monkeypatch.delenv("HERMES_HOME", raising=False)
     import importlib
     from hermes_cli import plugins_admission as admission
     from pm.environments import site_packages
@@ -584,8 +584,9 @@ def test_sealed_bundle_first_launch_default_plugin_skips_uv_and_cache_seed(tmp_p
         encoding="utf-8",
     )
 
-    home = tmp_path / "home"
-    home.mkdir()
+    # The shipped bundle's home *is* the payload directory: manifest, venv and tool store
+    # sit at its root, so declaring any other home would (rightly) hide the seal facts.
+    home = payload
     (home / "config.yaml").write_text("plugins:\n  enabled: []\n", encoding="utf-8")
 
     ensure = importlib.import_module("pm.install")

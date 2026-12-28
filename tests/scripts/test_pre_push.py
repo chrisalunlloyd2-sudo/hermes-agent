@@ -14,6 +14,13 @@ from scripts import pre_push
 
 REPO = Path(__file__).resolve().parents[2]
 
+# On Windows a plain `git commit` in a fresh temp tree can pass a minute while Defender
+# scans it and other workers keep the disk busy; the bound exists to catch a hang, so it
+# must not time a healthy command. Override with HERMES_TEST_GIT_TIMEOUT.
+_GIT_TIMEOUT = int(os.environ.get("HERMES_TEST_GIT_TIMEOUT", "300" if os.name == "nt" else "60"))
+# Same reasoning for a real tool run: oxlint's first start on Windows is a cold node boot.
+_TOOL_TIMEOUT = int(os.environ.get("HERMES_TEST_TOOL_TIMEOUT", "300" if os.name == "nt" else "120"))
+
 
 def _env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -30,7 +37,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         stdin=subprocess.DEVNULL,
-        timeout=60,
+        timeout=_GIT_TIMEOUT,
         check=True,
     )
     return proc.stdout.strip()
@@ -497,7 +504,7 @@ def test_fast_path_runs_scoped_py_guards_line_endings_and_trigger_guards(tmp_pat
         env=_env(),
         input=b"key: value\r\n",
         capture_output=True,
-        timeout=60,
+        timeout=_GIT_TIMEOUT,
         check=True,
     ).stdout.decode().strip()
     _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{crlf_sha},notes.yaml")
@@ -643,7 +650,7 @@ def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_c
     changed = ["apps/shared/src/gateway-contract.generated.ts"]
     jobs, _notices = pre_push._plan_js_jobs(REPO, changed, set(changed), "HEAD", has_js_tools=True, oxlint_bin=oxlint)
     (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
-    proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=_TOOL_TIMEOUT, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 

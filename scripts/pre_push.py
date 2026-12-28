@@ -75,6 +75,21 @@ def _prepush_job_timeout() -> int:
         return _PREPUSH_JOB_TIMEOUT_DEFAULT
 
 
+# Exporting the push snapshot with `git checkout-index` writes every tracked file to a cold
+# temp tree; Defender plus a busy disk push that past five minutes on Windows.
+_SNAPSHOT_EXPORT_TIMEOUT_DEFAULT = 900 if os.name == "nt" else 300
+
+
+def _snapshot_export_timeout() -> int:
+    raw = os.environ.get("HERMES_PREPUSH_SNAPSHOT_TIMEOUT", "").strip()
+    if not raw:
+        return _SNAPSHOT_EXPORT_TIMEOUT_DEFAULT
+    try:
+        return max(60, int(raw))
+    except ValueError:
+        return _SNAPSHOT_EXPORT_TIMEOUT_DEFAULT
+
+
 # Blocking checks in scripts/check that the fast pre-push path covers (scoped or trigger-gated).
 # Any check in scripts/check outside this set (e.g. `ty`) is reported via `not run: ...`.
 _COVERED_CHECK_NAMES = frozenset(
@@ -755,10 +770,18 @@ def _judge_commit_snapshot(
             ["git", "read-tree", local_sha],
             ["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"],
         ):
-            step = subprocess.run(
-                git_args, cwd=repo, env=snap_env, capture_output=True, text=True,
-                stdin=subprocess.DEVNULL, timeout=300, check=False,
-            )
+            try:
+                step = subprocess.run(
+                    git_args, cwd=repo, env=snap_env, capture_output=True, text=True,
+                    stdin=subprocess.DEVNULL, timeout=_snapshot_export_timeout(), check=False,
+                )
+            except subprocess.TimeoutExpired:
+                print(
+                    f"pre-push: {' '.join(git_args)} timed out after {_snapshot_export_timeout()}s;"
+                    " raise HERMES_PREPUSH_SNAPSHOT_TIMEOUT to allow longer",
+                    file=sys.stderr,
+                )
+                return 2
             if step.returncode != 0:
                 print(f"pre-push: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)
                 return 2
