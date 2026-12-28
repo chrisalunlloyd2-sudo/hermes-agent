@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from pathlib import Path
 
 import pm.environments
 import pytest
@@ -186,6 +187,7 @@ def test_state_used_while_another_orphan_is_removed_is_kept(tmp_path, monkeypatc
     released) while an earlier, large orphan is still being removed is back in use."""
     import pm.install_states
     from hermes_cli.runtime_state import lease_directory
+    from pm.filesystem import native
 
     installs = tmp_path / "home" / "installs"
     deleted = _state(installs, "aaaa", tmp_path / "home" / "cache" / "scratch" / "gone")
@@ -195,7 +197,9 @@ def test_state_used_while_another_orphan_is_removed_is_kept(tmp_path, monkeypatc
     rmtree = pm.install_states.shutil.rmtree
 
     def remove_then_launch(path, *args, **kwargs):
-        if path == deleted / "environments":
+        # PM spells removal targets for long-path support (``\\?\`` prefix on
+        # Windows); the hook has to match the directory, not its spelling.
+        if Path(native(path)) == deleted / "environments":
             release = lease_directory(used / "environments" / "gen")
             release()
         return rmtree(path, *args, **kwargs)
