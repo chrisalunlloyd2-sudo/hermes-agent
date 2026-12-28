@@ -106,28 +106,64 @@ uv_version="$(pin version)"
 py_version="$(pin version python | cut -d+ -f1 | cut -d. -f1,2)"
 [ -n "$uv_version" ] || { echo -e "${RED}✗${NC} no uv pin in pm/lock.json" >&2; exit 1; }
 
+# A runtime dir exported by the packaged app points inside the read-only
+# WindowsApps payload. uv and pm can *read* that tree but cannot write to it or
+# start a process with a cwd inside it (WinError 5 on CreateProcess), so setup
+# dies at `pm install` no matter which uv it found. Relocate the store to the
+# writable default and export it, so the uv bootstrap and pm agree on one tree.
+if [ -n "${HERMES_RUNTIME_DIR:-}" ]; then
+  if ! mkdir -p "$HERMES_RUNTIME_DIR" 2>/dev/null \
+     || ! ( : > "$HERMES_RUNTIME_DIR/.setup-write-probe" ) 2>/dev/null; then
+    echo -e "${YELLOW}!${NC} runtime dir is read-only: $HERMES_RUNTIME_DIR" >&2
+    echo -e "${YELLOW}!${NC} installing into $HOME/.hermes/tools instead" >&2
+    HERMES_RUNTIME_DIR="$HOME/.hermes/tools"
+    _runtime_relocated=true
+  else
+    rm -f "$HERMES_RUNTIME_DIR/.setup-write-probe" 2>/dev/null || true
+  fi
+fi
+
 store="${HERMES_RUNTIME_DIR:-$HOME/.hermes/tools}"
+# Under git-bash $HOME is an MSYS path (/c/Users/...). Native Python (pm, uv)
+# reads that as a *relative* path off the current drive and mirrors the whole
+# store into C:\c\Users\... — silently installing a second copy that bash then
+# cannot find. Normalise to a mixed Windows path (C:/Users/...), which both
+# bash and native tools resolve identically.
+case "$store" in
+  /[a-zA-Z]/*)
+    if command -v cygpath >/dev/null 2>&1; then
+      store="$(cygpath -m "$store")"
+    fi
+    ;;
+esac
+
+if [ "${_runtime_relocated:-false}" = true ]; then
+  HERMES_RUNTIME_DIR="$store"
+  export HERMES_RUNTIME_DIR
+fi
+
 entry="$store/uv-$uv_version-$target"
 uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
 
-# Existing is not the same as runnable. The packaged desktop app exports
-# HERMES_RUNTIME_DIR into the read-only WindowsApps payload, so `$uv` exists and
-# has the x bit but every exec dies with "Permission denied" — which aborted
-# every commit and push made through the lefthook hooks. Probe the binary, then
-# fall back to a uv we can actually run before downloading anything.
+# Existing is not the same as runnable, and a pinned copy is not required to
+# get a Python: the packaged desktop app exports HERMES_RUNTIME_DIR into the
+# read-only WindowsApps payload, where `$uv` exists with the x bit set but every
+# exec dies with "Permission denied" — that aborted every commit and push made
+# through the lefthook hooks. Probe what can actually run, and only download
+# when nothing can.
 if [ -x "$uv" ] && ! "$uv" --version >/dev/null 2>&1; then
+  echo -e "${YELLOW}!${NC} pinned uv cannot execute here (read-only payload?)" >&2
+  printf '  %s\n' "$uv" >&2
+  store="$HOME/.hermes/tools"
+  entry="$store/uv-$uv_version-$target"
+  uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
+fi
+
+if [ ! -x "$uv" ]; then
   _path_uv="$(command -v uv 2>/dev/null || true)"
   if [ -n "$_path_uv" ] && "$_path_uv" --version >/dev/null 2>&1; then
-    echo -e "${YELLOW}!${NC} pinned uv cannot execute here (read-only payload?)" >&2
-    printf '  %s\n  using %s instead\n' "$uv" "$_path_uv" >&2
     uv="$_path_uv"
     _uv_from_path=true
-  else
-    echo -e "${YELLOW}!${NC} pinned uv cannot execute here — restaging into $HOME/.hermes/tools" >&2
-    printf '  %s\n' "$uv" >&2
-    store="$HOME/.hermes/tools"
-    entry="$store/uv-$uv_version-$target"
-    uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
   fi
 fi
 

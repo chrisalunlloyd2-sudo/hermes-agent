@@ -19,6 +19,48 @@
 # stale, and so does an install that did not build the test environment:
 # every environment this library composes includes it.
 
+# hermes_store_dir: print a runtime dir that can actually be used, and export it.
+#
+# HERMES_RUNTIME_DIR is often inherited from the packaged desktop app and points
+# into the read-only WindowsApps payload: every tool there is executable-looking
+# but exec fails with "Permission denied" (126), so activation, lint hooks and
+# commits all die. A runtime dir is only usable if something can be written next
+# to the tools, so probe that and fall back to a per-user store.
+#
+# Under git-bash $HOME is an MSYS path (/c/Users/...), which native tools read as
+# a drive-relative path and mirror into C:\c\Users\...; normalise to a mixed
+# Windows path so both bash and native tools resolve the same tree.
+hermes_store_dir() {
+    local candidate fallback
+    if [ -n "${HERMES_RUNTIME_DIR:-}" ]; then
+        case "$HERMES_RUNTIME_DIR" in
+            /[a-zA-Z]/*) command -v cygpath >/dev/null 2>&1 &&
+                HERMES_RUNTIME_DIR="$(cygpath -m "$HERMES_RUNTIME_DIR")" ;;
+        esac
+        if mkdir -p "$HERMES_RUNTIME_DIR" 2>/dev/null &&
+           ( : > "$HERMES_RUNTIME_DIR/.hermes-write-probe" ) 2>/dev/null; then
+            rm -f "$HERMES_RUNTIME_DIR/.hermes-write-probe" 2>/dev/null
+            printf '%s\n' "$HERMES_RUNTIME_DIR"
+            return 0
+        fi
+    fi
+    for fallback in "${HERMES_HOME:-$HOME/.hermes}/tools" "$HOME/.hermes/tools"; do
+        case "$fallback" in
+            /[a-zA-Z]/*) command -v cygpath >/dev/null 2>&1 &&
+                fallback="$(cygpath -m "$fallback")" ;;
+        esac
+        if mkdir -p "$fallback" 2>/dev/null &&
+           ( : > "$fallback/.hermes-write-probe" ) 2>/dev/null; then
+            rm -f "$fallback/.hermes-write-probe" 2>/dev/null
+            HERMES_RUNTIME_DIR="$fallback"
+            export HERMES_RUNTIME_DIR
+            printf '%s\n' "$fallback"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # hermes_sync REPO [--test-environment[=EXTRAS]]: run setup in a child, so a
 # failure cannot exit or half-change the caller's shell and setup never
 # republishes launchers or shell config. Progress goes to stderr.
@@ -32,17 +74,24 @@ hermes_sync() {
 
 # hermes_bootstrap_python REPO: print the interpreter that can run pm before
 # any dependency is importable. It only emits the environment; it installs nothing.
+#
+# The x bit is not evidence: a runtime dir exported by the packaged desktop app
+# points into the read-only WindowsApps payload, where python.exe exists and is
+# executable-looking but every exec dies with "Permission denied" (126). Each
+# candidate is probed by running it, and a dead one is skipped.
 hermes_bootstrap_python() {
     local repo="$1" store candidate
     for candidate in "$repo/.venv/bin/python" "$repo/.venv/Scripts/python.exe" \
                      "$repo/venv/bin/python" "$repo/venv/Scripts/python.exe"; do
-        [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+        [ -x "$candidate" ] || continue
+        "$candidate" -c '' >/dev/null 2>&1 && { printf '%s\n' "$candidate"; return 0; }
     done
     for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${HERMES_HOME:-$HOME/.hermes}/tools"; do
         [ -n "$store" ] || continue
         for candidate in "$store"/python-*/bin/python3 "$store"/python-*/python.exe \
                          "$store"/python-*/bin/python "$store"/python-*/bin/python.exe; do
-            [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+            [ -x "$candidate" ] || continue
+            "$candidate" -c '' >/dev/null 2>&1 && { printf '%s\n' "$candidate"; return 0; }
         done
     done
     return 1
@@ -126,6 +175,10 @@ hermes_ensure_env() {
         echo "git hook needs the Hermes dev environment: run 'source ./activate' at the checkout root, then retry" >&2
         return 1
     fi
+    # A runtime dir inherited from the packaged app is read-only: sync would
+    # "succeed" (everything is present) and then every exec from it would die
+    # with 126. Pick a store that can be written before anything else.
+    hermes_store_dir >/dev/null || echo "no writable runtime dir; run setup-hermes.sh" >&2
     hermes_sync "$repo" || {
         echo "setup failed" >&2
         return 1
