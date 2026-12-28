@@ -18,8 +18,9 @@ import pytest
 
 # A cold bootstrap spawns a real launcher; Windows process start plus a first-run
 # dependency activation routinely passes the 90 s that bounds a hang on CI's Linux
-# runners. Override with HERMES_TEST_BOOTSTRAP_TIMEOUT.
-_BOOTSTRAP_TIMEOUT = int(os.environ.get("HERMES_TEST_BOOTSTRAP_TIMEOUT", "240" if os.name == "nt" else "90"))
+# runners, and a repair that must create a venv before installing gets no shorter.
+# Override with HERMES_TEST_BOOTSTRAP_TIMEOUT.
+_BOOTSTRAP_TIMEOUT = int(os.environ.get("HERMES_TEST_BOOTSTRAP_TIMEOUT", "900" if os.name == "nt" else "90"))
 
 from pm.lock import Facts, Lockfile
 from pm.plugin_inputs import Members

@@ -175,6 +175,14 @@ hermes_ensure_env() {
         echo "git hook needs the Hermes dev environment: run 'source ./activate' at the checkout root, then retry" >&2
         return 1
     fi
+    # A bare shell (a git hook, a script, a CI step) has no sentinel, so the check above
+    # cannot see a perfectly good install and the sync below would rebuild it from scratch
+    # — minutes of `pm` work on every single call. Compose the installed state first and
+    # use it when it reports itself current; sync only when it is missing or stale.
+    if script="$(hermes_compose_env "$repo" sh 2>/dev/null)" && [ -n "$script" ]; then
+        hermes_apply_env "$script"
+        hermes_activation_current "$repo" && return 0
+    fi
     # A runtime dir inherited from the packaged app is read-only: sync would
     # "succeed" (everything is present) and then every exec from it would die
     # with 126. Pick a store that can be written before anything else.

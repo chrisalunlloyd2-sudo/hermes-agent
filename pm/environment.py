@@ -74,6 +74,7 @@ _GIT_PERMANENT_MARKERS = ("does not appear to be a git repository", "repository 
                           "http 403", "http 404", "certificate")
 GIT_FETCH_ATTEMPTS = 3
 _BOX_GLYPHS = "\u2502\u2503\u2506\u250a\u254e\u257f"
+_VENV_TIMEOUT = int(os.environ.get("HERMES_PM_VENV_TIMEOUT", "600" if os.name == "nt" else "120"))
 
 
 def _unwrapped(text: str) -> str:
@@ -602,7 +603,7 @@ class PythonEnvironment:
         result = self._run(
             ["venv", "--relocatable", "--no-project", "--no-config",
              "--python", str(self.python), str(self.destination)],
-            cwd=self.destination.parent, timeout=120,
+            cwd=self.destination.parent, timeout=_VENV_TIMEOUT,
         )
         if result.returncode:
             raise InstallError("venv", f"uv venv failed: {result.stderr[-600:]}")

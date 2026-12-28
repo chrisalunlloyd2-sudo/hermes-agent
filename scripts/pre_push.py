@@ -52,6 +52,7 @@ _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The snapshot `scripts/check` lane is minutes-long on a busy machine; a hard-coded 900 s
 # timeout killed whole pushes with a bare traceback. Override with HERMES_PREPUSH_TIMEOUT.
 _PREPUSH_TIMEOUT_DEFAULT = 1800
+_PREPUSH_JOB_TIMEOUT_DEFAULT = 600
 
 
 def _prepush_timeout() -> int:
@@ -62,6 +63,18 @@ def _prepush_timeout() -> int:
         return max(60, int(raw))
     except ValueError:
         return _PREPUSH_TIMEOUT_DEFAULT
+
+
+def _prepush_job_timeout() -> int:
+    raw = os.environ.get("HERMES_PREPUSH_JOB_TIMEOUT", "").strip()
+    if not raw:
+        return _PREPUSH_JOB_TIMEOUT_DEFAULT
+    try:
+        return max(60, int(raw))
+    except ValueError:
+        return _PREPUSH_JOB_TIMEOUT_DEFAULT
+
+
 # Blocking checks in scripts/check that the fast pre-push path covers (scoped or trigger-gated).
 # Any check in scripts/check outside this set (e.g. `ty`) is reported via `not run: ...`.
 _COVERED_CHECK_NAMES = frozenset(
@@ -549,18 +562,24 @@ def plan_checks(
 
 def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(
-        list(job.argv),
-        cwd=job.cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdin=subprocess.DEVNULL,
-        timeout=300,
-        check=False,
-    )
+    timeout = _prepush_job_timeout()
+    try:
+        proc = subprocess.run(
+            list(job.argv),
+            cwd=job.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        elapsed = time.monotonic() - t0
+        note = f"timed out after {timeout}s; raise HERMES_PREPUSH_JOB_TIMEOUT to allow longer"
+        return job, 124, note, elapsed
     elapsed = time.monotonic() - t0
     return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
 
