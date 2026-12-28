@@ -57,9 +57,9 @@ def test_without_drops_a_recorded_extra_from_every_later_selection(synced, tmp_p
     assert _next_selection(["all", "fal", dropped]) == ["all", "fal"]
     # A data root without facts re-scans the main-era venv, which is never deleted.
     main_era_venv(tmp_path, *extras._anchors(dropped), "fal_client")
-    assert extras.legacy_selection(tmp_path) == ["all", "fal", dropped]
+    assert sorted(extras.legacy_selection(tmp_path)) == ["all", "fal", dropped]
     extras.record_declined_extras(add=[dropped], project_root=tmp_path)
-    assert extras.legacy_selection(tmp_path) == ["all", "fal"]
+    assert sorted(extras.legacy_selection(tmp_path)) == ["all", "fal"]
     # A lazy first use refuses instead of silently reinstalling it.
     package = SimpleNamespace(project_root=repo_root)
     with pytest.raises(InstallError, match=f"pm install --extra {dropped}"):
@@ -204,7 +204,7 @@ def test_without_during_an_opt_in_sync_stays_recorded(monkeypatch):
         if thread.name == "opt-out":
             thread.join(30)
 
-    assert extras.declined_extras() == frozenset({"matrix"})
+    assert extras.declined_extras() == frozenset({extra})
 
 
 def test_without_after_a_failed_first_migration_keeps_the_other_legacy_extras(monkeypatch):
@@ -236,17 +236,18 @@ def test_without_after_a_failed_first_migration_keeps_the_other_legacy_extras(mo
 
 def test_automatic_repair_never_undoes_a_without_that_landed_after_its_read(monkeypatch):
     """Configured-platform repair reads the declines, then asks PM for the configured extra. A
-    `--without matrix` completing between that read and PM's lock wins: repair's request was
-    Hermes's choice, not the user's, so it neither re-adds matrix nor clears the new decline."""
+    `--without {extra}` completing between that read and PM's lock wins: repair's request was
+    Hermes's choice, not the user's, so it neither re-adds it nor clears the new decline."""
     import pm.client
     from hermes_cli import main_install_repair
 
+    extra = _carryable_extra()
     monkeypatch.setattr(install, "_feature_policy", lambda extras, *, repair: (None, None))
     package = _BlockingVenv()
     monkeypatch.setattr(install, "get_package", lambda name: package)
     monkeypatch.setattr(pm.client, "is_runtime", lambda: True)
     monkeypatch.setattr(main_install_repair, "_configured_features_missing_deps",
-                        lambda: [("Matrix", "Run `hermes setup`.", "matrix")])
+                        lambda: [(extra.capitalize(), "Run `hermes setup`.", extra)])
     install.sync_venv(["all"], explicit=True)
 
     real_lock, opted_out = install._venv_install_lock, []
@@ -255,7 +256,7 @@ def test_automatic_repair_never_undoes_a_without_that_landed_after_its_read(monk
         if not opted_out:
             # Repair has read the declines and is about to take the lock: the opt-out lands first.
             opted_out.append(True)
-            install.decline_extras(["matrix"])
+            install.decline_extras([extra])
             install.sync_venv(["all"], explicit=True)
         return real_lock(**kwargs)
 
@@ -263,6 +264,6 @@ def test_automatic_repair_never_undoes_a_without_that_landed_after_its_read(monk
     main_install_repair._install_configured_features_missing_deps(repo_root())
 
     assert opted_out
-    assert extras.declined_extras() == frozenset({"matrix"})
+    assert extras.declined_extras() == frozenset({extra})
     assert _recorded() == ["all"]
     assert all("matrix" not in built for built in package.built)
