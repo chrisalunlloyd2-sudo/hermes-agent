@@ -57,7 +57,7 @@ def test_without_drops_a_recorded_extra_from_every_later_selection(synced, tmp_p
     assert _next_selection(["all", "fal", dropped]) == ["all", "fal"]
     # A data root without facts re-scans the main-era venv, which is never deleted.
     main_era_venv(tmp_path, *extras._anchors(dropped), "fal_client")
-    assert sorted(extras.legacy_selection(tmp_path)) == ["all", "fal", dropped]
+    assert sorted(extras.legacy_selection(tmp_path)) == sorted(["all", "fal", dropped])
     extras.record_declined_extras(add=[dropped], project_root=tmp_path)
     assert sorted(extras.legacy_selection(tmp_path)) == ["all", "fal"]
     # A lazy first use refuses instead of silently reinstalling it.
@@ -204,7 +204,7 @@ def test_without_during_an_opt_in_sync_stays_recorded(monkeypatch):
         if thread.name == "opt-out":
             thread.join(30)
 
-    assert extras.declined_extras() == frozenset({extra})
+    assert extras.declined_extras() == frozenset({"matrix"})
 
 
 def test_without_after_a_failed_first_migration_keeps_the_other_legacy_extras(monkeypatch):

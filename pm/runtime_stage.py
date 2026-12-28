@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 
 from pm.package import InstallError
+
+# The staged interpreter imports a handful of pure-python wheels on a cold file cache;
+# Windows file scanning makes that slower than the 30 s that bounds a hang elsewhere.
+_VALIDATION_TIMEOUT = int(os.environ.get("HERMES_PM_VALIDATE_TIMEOUT", "180" if os.name == "nt" else "30"))
 
 
 def stage_runtime(uv: Path, python: Path, destination: Path, *,
@@ -44,7 +49,7 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     checked = subprocess.run(
         [str(environment.executable), "-I", "-B", "-c",
          "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=_VALIDATION_TIMEOUT,
         check=False,
     )
     if checked.returncode:

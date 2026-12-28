@@ -265,7 +265,10 @@ def test_missing_or_unreadable_base_environment_fails_conservatively(tmp_path):
     assert needs_workspace_member(decl, project_root=empty_root) is True
 
 
-def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path):
+def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path, monkeypatch):
+    # A sibling manifest is only this payload's when the process has not declared another
+    # home; the real environment here does, so the test must speak for the sealed install.
+    monkeypatch.delenv("HERMES_HOME", raising=False)
     wheels = tmp_path / "wheels"
     wheels.mkdir()
     _fixtures._wheel(wheels, "corepkg", "1.2.0")
@@ -318,9 +321,10 @@ def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path
     assert needs_workspace_member(read_python_declaration(core_plug), project_root=core) is True
 
 
-def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path):
+def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path, monkeypatch):
     """A Windows payload packs pure-Python SDKs (openai, ...) into ``<pkg>.hpkg`` archives that
     ``_hermes_hpkg.pth`` puts on ``sys.path``, so their metadata leaves the loose site-packages."""
+    monkeypatch.delenv("HERMES_HOME", raising=False)
     from scripts.bundles.hpkg_packages import HPKG_PTH_NAME, pack_site_package_hpkg
 
     wheels = tmp_path / "wheels"
@@ -534,6 +538,7 @@ def test_incompatible_requires_python_with_core_satisfied_dep_is_still_refused_a
 def test_sealed_bundle_first_launch_default_plugin_skips_uv_and_cache_seed(tmp_path, monkeypatch):
     """On a sealed bundle with baked store facts and payload_venv, enabling a core-satisfied plugin
     must skip Venv.apply and never touch uv_cache_dir() (zero uv-cache seed copy)."""
+    monkeypatch.delenv("HERMES_HOME", raising=False)
     import importlib
     from hermes_cli import plugins_admission as admission
     from pm.environments import site_packages
