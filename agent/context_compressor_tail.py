@@ -45,15 +45,34 @@ def is_demoted_stub(content: str) -> bool:
     return len(content) < 1_000 and _DEMOTED_STUB_RE.match(content) is not None or has_archive_pointer(content)
 
 
-def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
+_LEAN_STUB_PREVIEW_CHARS = 240
+_PREVIEW_WHITESPACE = re.compile(r"\s+")
+
+
+def _lean_stub_preview(content: str) -> str:
+    """The head of a demoted result, for the stub.
+
+    A bare pointer costs a full recovery round-trip to learn something the model
+    had already read. A short preview keeps the shape of the output -- the
+    command, the one number, the first failure -- for a fraction of a percent of
+    the window, which is enough to know whether the pointer is worth pulling.
+    Whitespace collapses so several lines of output stay one row.
+    """
+    text = _PREVIEW_WHITESPACE.sub(" ", content).strip()
+    if len(text) <= _LEAN_STUB_PREVIEW_CHARS:
+        return text
+    return text[:_LEAN_STUB_PREVIEW_CHARS].rstrip() + "…"
+
+
+def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str, preview: str = "") -> str:
     """One-line replacement for a demoted tail tool result."""
     # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
     hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
             if session_id else "")
-    return (
-        f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
-        f"chars preserved in session history.{hint}]"
-    )
+    head = f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} chars preserved in session history."
+    tail = f"{hint}]"
+    body = f" Starts: {preview}" if preview else ""
+    return f"{head}{body}{tail}"
 
 
 def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
@@ -103,7 +122,7 @@ def demote_stale_tail_tools(
             continue
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
-        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
+        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id, _lean_stub_preview(content))
         skills = skill_view_names_by_call_id(messages) if skills is None else skills
         if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
             stub += " " + _skill_pruned_marker(skill)

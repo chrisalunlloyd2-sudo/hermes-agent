@@ -17,6 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+# Imported at module scope, not inside the test: importing the turn engine activates the
+# installed payload (hermes_bootstrap reads its manifest), and the per-test real-home guard
+# would refuse that install-time read as if the test were touching user state.
+from run_agent import AIAgent
+
 from agent import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
@@ -179,7 +184,6 @@ def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(ho
         seed_session(db, "sid", "cli", model="test/model")
         seed_messages(db, "sid", *_transcript()[1:])
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-            from run_agent import AIAgent
             agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
                             quiet_mode=True, session_db=db, persistence=db, session_id="sid", skip_context_files=True,
                             skip_memory=True)
