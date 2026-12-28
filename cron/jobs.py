@@ -321,7 +321,11 @@ def _jobs_lock():
         try:
             try:
                 ensure_dirs()
-                lock_fd = open(_jobs_lock_file(), "a+", encoding="utf-8-sig")
+                # Lock handle only — nothing is read or written through it. The
+                # mode must stay write-capable for flock, but the encoding must
+                # NOT be utf-8-sig: creating this file in "a+" would emit a BOM
+                # into it, and any plain-utf-8 read of the lock file then fails.
+                lock_fd = open(_jobs_lock_file(), "a+", encoding="utf-8")
                 lock_fd.seek(0)
                 if _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS) is False:
                     logger.error(

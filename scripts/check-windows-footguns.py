@@ -734,8 +734,76 @@ _OPEN_MODE_RES = (
     re.compile(r"""\.open\s*\(\s*['"]([rwaxbtU+]{1,3})['"]"""),
 )
 
+# A first argument that is itself a call, e.g. open(os.path.join(ROOT, "x.json"),
+# "w"), has a ')' before the mode literal, so no [^)]*? pattern can reach the
+# mode; _extract_mode() falls back to "unclassified" and _is_read_shaped()
+# then guesses "read", turning a utf-8 write into a BOM-intolerant-read
+# complaint. Split the arguments properly instead of guessing.
+_OPEN_CALL = re.compile(r"""(?<![.\w])open\s*\(|\bfdopen\s*\(""")
+_PATH_OPEN_CALL = re.compile(r"""\.open\s*\(""")
+_MODE_LITERAL = re.compile(r"""^['"]([rwaxbtU+]{1,3})['"]$""")
+
+
+def _split_args(line: str, paren_index: int) -> list[str]:
+    """Split the call arguments at ``paren_index``, respecting nesting/quoting."""
+    depth = 0
+    quote = ""
+    args: list[str] = []
+    cur = ""
+    i = paren_index
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            cur += ch
+            if ch == quote and line[i - 1] != "\\":
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            cur += ch
+        elif ch in "([{":
+            depth += 1
+            if depth > 1:
+                cur += ch
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(cur.strip())
+                return args
+            cur += ch
+        elif ch == "," and depth == 1:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+        i += 1
+    return args
+
+
+def _mode_of(arg: str | None) -> str | None:
+    if not arg:
+        return None
+    m = _MODE_LITERAL.match(arg)
+    return m.group(1) if m else None
+
 
 def _extract_mode(line: str) -> str | None:
+    m = re.search(r"""\bmode\s*=\s*['"]([rwaxbtU+]{1,3})['"]""", line)
+    if m:
+        return m.group(1)
+    m = _OPEN_CALL.search(line)
+    if m:
+        args = _split_args(line, m.end() - 1)
+        if len(args) >= 2:
+            mode = _mode_of(args[1])
+            if mode:
+                return mode
+    m = _PATH_OPEN_CALL.search(line)
+    if m:
+        args = _split_args(line, m.end() - 1)
+        if args:
+            mode = _mode_of(args[0])
+            if mode:
+                return mode
     for rx in _OPEN_MODE_RES:
         m = rx.search(line)
         if m:

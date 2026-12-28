@@ -82,3 +82,39 @@ def test_gate_roots_are_explicit_and_skip_the_tests_tree(checker):
     assert "tests" not in roots
     for rel in roots:
         assert (checker.REPO_ROOT / rel).is_dir(), f"stale ALL_ROOTS entry: {rel}"
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        # First argument is itself a call: the mode literal is past a ')'.
+        ('lock_fd = open(_jobs_lock_file(), "a+", encoding="utf-8")', "a+"),
+        ('open(os.path.join(STATE, repo + ".json"), "w", encoding="utf-8")', "w"),
+        ('open(os.path.join(d, name), "wb")', "wb"),
+        ('with open(p, "w", encoding="utf-8", newline="\\n") as f:', "w"),
+        ('fh = open(path, mode="r", encoding="utf-8")', "r"),
+        ('data = Path(p).open("rb")', "rb"),
+        ('raw = (d / "ticker_last_error").read_text(encoding="utf-8-sig")', None),
+    ],
+)
+def test_extract_mode_sees_through_nested_first_arguments(checker, line, expected):
+    assert checker._extract_mode(line) == expected
+
+
+def test_bom_writing_append_is_reported(checker, tmp_path):
+    """open(..., "a+", encoding="utf-8-sig") emits a BOM: it is a write."""
+    hit = tmp_path / "writer.py"
+    hit.write_text(
+        'handle = open(os.path.join(root, "lock"), "a+", encoding="utf-8-sig")\n',
+        encoding="utf-8",
+    )
+    rc, output = checker._scan_and_format([hit], root=checker.REPO_ROOT)
+    assert rc == 1, output
+    assert "emits a BOM" in output
+    assert "writer.py:1:" in output
+
+
+def test_plain_utf8_read_is_not_reported_as_a_write(checker):
+    """A BOM-tolerant read must stay silent -- only writes may not emit a BOM."""
+    assert checker._is_write_shaped('open(p, "a+", encoding="utf-8-sig")') is True
+    assert checker._is_write_shaped('open(p, "r", encoding="utf-8-sig")') is False
