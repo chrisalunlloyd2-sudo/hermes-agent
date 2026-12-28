@@ -37,20 +37,33 @@ def _next_selection(recorded, requested=None):
                                      repair=False, shipped=None, frozen=None)[0]
 
 
+def _carryable_extra() -> str:
+    """A multi-anchor extra this platform supports, for the carry test.
+
+    ``matrix`` is gated ``sys_platform == 'linux'`` (pyproject), so on Windows/macOS it is
+    never carried and a matrix-shaped test would pass or fail for the wrong reason.
+    """
+    for name in ("web", "documents", "telegram", "slack"):
+        if len(extras._anchors(name)) > 1 and extras.extra_supported(name, importable=lambda _anchor: False):
+            return name
+    return "matrix"
+
+
 def test_without_drops_a_recorded_extra_from_every_later_selection(synced, tmp_path):
-    assert pm.cli.cmd_install(argparse.Namespace(names=None, tools_only=False, without=["matrix"])) == 0
+    dropped = _carryable_extra()
+    assert pm.cli.cmd_install(argparse.Namespace(names=None, tools_only=False, without=[dropped])) == 0
 
     # The update's sync carries recorded extras forward; the dropped one stays out, others stay.
-    assert _next_selection(["all", "fal", "matrix"]) == ["all", "fal"]
+    assert _next_selection(["all", "fal", dropped]) == ["all", "fal"]
     # A data root without facts re-scans the main-era venv, which is never deleted.
-    main_era_venv(tmp_path, *extras._anchors("matrix"), "fal_client")
-    assert extras.legacy_selection(tmp_path) == ["all", "fal", "matrix"]
-    extras.record_declined_extras(add=["matrix"], project_root=tmp_path)
+    main_era_venv(tmp_path, *extras._anchors(dropped), "fal_client")
+    assert extras.legacy_selection(tmp_path) == ["all", "fal", dropped]
+    extras.record_declined_extras(add=[dropped], project_root=tmp_path)
     assert extras.legacy_selection(tmp_path) == ["all", "fal"]
     # A lazy first use refuses instead of silently reinstalling it.
     package = SimpleNamespace(project_root=repo_root)
-    with pytest.raises(InstallError, match="pm install --extra matrix"):
-        install._refuse_declined(package, ["matrix"], explicit=False)
+    with pytest.raises(InstallError, match=f"pm install --extra {dropped}"):
+        install._refuse_declined(package, [dropped], explicit=False)
 
 
 def test_extra_opts_a_dropped_extra_back_in():

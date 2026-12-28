@@ -16,6 +16,11 @@ import sys
 
 import pytest
 
+# A cold bootstrap spawns a real launcher; Windows process start plus a first-run
+# dependency activation routinely passes the 90 s that bounds a hang on CI's Linux
+# runners. Override with HERMES_TEST_BOOTSTRAP_TIMEOUT.
+_BOOTSTRAP_TIMEOUT = int(os.environ.get("HERMES_TEST_BOOTSTRAP_TIMEOUT", "240" if os.name == "nt" else "90"))
+
 from pm.lock import Facts, Lockfile
 from pm.plugin_inputs import Members
 from pm.runtime import runtime_environment
@@ -160,7 +165,7 @@ def test_bootstrap_repairs_before_dependency_activation(tmp_path, monkeypatch, m
         assert marker is not None
         refused = subprocess.run(
             [sys.executable, "-S", str(launcher)], cwd=tmp_path,
-            env=env, capture_output=True, text=True, timeout=90,
+            env=env, capture_output=True, text=True, timeout=_BOOTSTRAP_TIMEOUT,
             check=False,
         )
         assert refused.returncode != 0
@@ -169,13 +174,13 @@ def test_bootstrap_repairs_before_dependency_activation(tmp_path, monkeypatch, m
         assert marker.exists()
         assert set(receipts.glob("pm_*.json")) == before_receipts
         repaired = subprocess.run([sys.executable, "-S", "-m", "pm.cli", "repair"], cwd=tmp_path,
-                                  env=env, capture_output=True, text=True, timeout=90, check=False)
+                                  env=env, capture_output=True, text=True, timeout=_BOOTSTRAP_TIMEOUT, check=False)
         assert repaired.returncode == 0, repaired.stdout + repaired.stderr
         assert not marker.exists()
     result = subprocess.run(
         [sys.executable, "-S", str(launcher)], cwd=tmp_path,
         env=env, capture_output=True, text=True,
-        encoding="utf-8", timeout=90,
+        encoding="utf-8", timeout=_BOOTSTRAP_TIMEOUT,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -208,7 +213,7 @@ def test_bootstrap_repairs_before_dependency_activation(tmp_path, monkeypatch, m
     completed_receipts = set(receipts.glob("pm_*.json"))
     again = subprocess.run(
         [sys.executable, "-S", str(launcher)], cwd=tmp_path,
-        env=env, capture_output=True, text=True, encoding="utf-8", timeout=90,
+        env=env, capture_output=True, text=True, encoding="utf-8", timeout=_BOOTSTRAP_TIMEOUT,
         check=False,
     )
     assert again.returncode == 0, again.stdout + again.stderr
