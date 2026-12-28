@@ -29,6 +29,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -188,10 +189,14 @@ def _tree_snapshot(tree: str) -> Iterator[tuple[Path, dict[str, str]]]:
         env = {**os.environ, "GIT_DIR": git_dir, "GIT_WORK_TREE": str(root),
                "GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _git_in(env, "read-tree", tree)
-        # -f: on a case-insensitive filesystem paths that differ only by case are one file, and
-        # without it the second one aborts the snapshot before the case-collision guard runs
-        # (the guards read the index, which keeps both).
-        _git_in(env, "checkout-index", "-a", "-f")
+        # Streaming the tree out of git and unpacking it beats checkout-index on a slow,
+        # scanned or networked volume: one archive write instead of a per-path index walk,
+        # which is what timed out after 300 s on this host. Unpacking does not abort on
+        # paths that collide by case, so the case-collision guard still sees the index.
+        archive = Path(tmp) / "tree.tar"
+        _git_in(env, "archive", f"--output={archive}", "--format=tar", tree)
+        with tarfile.open(archive) as tf:
+            tf.extractall(root, filter="data") if sys.version_info >= (3, 12) else tf.extractall(root)
         yield root, env
 
 
