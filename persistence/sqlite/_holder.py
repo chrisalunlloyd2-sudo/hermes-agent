@@ -55,6 +55,7 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
+from persistence.sqlite._state.fair_queue_lock import FairQueueLock
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -377,7 +378,10 @@ class StoreHolder:
             pass  # Diagnostic metadata must not prevent opening the database.
         finally:
             del caller
-        self._lock = threading.Lock()
+        # Fair FIFO writer queue (opt02, #178203): drop-in for threading.Lock. Bounded
+        # call sites (read-fallback, checkpoint, coordination) keep their refusal budgets;
+        # the write path opts into patient front-waits via writer_mutex_until.
+        self._lock = FairQueueLock()
         # Read-path split (WAL only): reads borrow from a BOUNDED read-only pool so they
         # never queue behind writer flushes on self._lock (see _read_ctx); unbounded
         # per-thread connections pinned fds for the process lifetime and hit EMFILE.
@@ -1053,7 +1057,7 @@ class StoreHolder:
             # stable post-close state (identity cleared → adopt / reopen path).
             fn_started = False
             try:
-                with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
+                with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn), patient_front=True):
                     self._raise_if_db_replaced()
                     conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
                     conn.execute("BEGIN IMMEDIATE")

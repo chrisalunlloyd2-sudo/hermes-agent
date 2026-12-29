@@ -85,13 +85,27 @@ def describe_site(site) -> str:
 
 
 @contextmanager
-def writer_mutex_until(lock, deadline, *, db=None, site=None):
-    """Do not let an observation or lease renewal queue forever behind another writer.
+def writer_mutex_until(lock, deadline, *, db=None, site=None, patient_front=False):
+    """Queue on the state.db writer mutex in FIFO order (FairQueueLock).
 
     With ``db``, the holder (thread name, write callback, acquire time) is recorded on
     ``db._writer_owner`` while held, so a refused waiter can name it. Only code locations are
-    recorded: no SQL, parameters or frame locals."""
-    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    recorded: no SQL, parameters or frame locals.
+
+    Default (``patient_front=False``) reproduces the old bounded wait: the caller deadline
+    covers waiting for earlier queue tickets and for the current holder alike, then
+    ``WriterMutexTimeout`` raises. ``patient_front=True`` (the write path, opt02 #178203)
+    keeps the deadline as the bound on reaching the front of the writer queue, but once
+    first in line waits for the current holder up to
+    ``VIPER_WRITE_QUEUE_FRONT_HOLD_MAX_S`` (default 600 s) instead of refusing — a long
+    holder (a multi-minute compaction write) makes patient writes finish rather than
+    raising and killing every queued session. A genuinely wedged holder still trips the
+    front cap and raises like before."""
+    acquire_kwargs = {}
+    if patient_front:
+        from persistence.sqlite._state.fair_queue_lock import front_hold_max_s_from_env
+        acquire_kwargs = {"patient_front_s": front_hold_max_s_from_env()}
+    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic()), **acquire_kwargs):
         if db is not None:
             _log_writer_owner(db, site)
         raise WriterMutexTimeout(
