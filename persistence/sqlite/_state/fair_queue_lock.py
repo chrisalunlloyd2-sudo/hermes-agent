@@ -39,7 +39,7 @@ import threading
 import time
 from collections import deque
 from types import TracebackType
-from typing import Mapping, Optional, Type
+from typing import Mapping, Optional
 
 DEFAULT_FRONT_HOLD_MAX_S = 600.0
 # The cap exists to bound a WEDGED holder, not to be a meaningful patience of its own: a tiny
@@ -80,7 +80,7 @@ class FairQueueLock:
     AND no ticket is queued ahead of it.
     """
 
-    __slots__ = ("_cv", "_held", "_queue", "grants", "abandons", "slowest_wait_s")
+    __slots__ = ("_cv", "_held", "_queue", "abandons", "grants", "slowest_wait_s")
 
     def __init__(self) -> None:
         self._cv = threading.Condition()
@@ -173,8 +173,7 @@ class FairQueueLock:
                 self._queue.popleft()
                 self.grants += 1
                 waited = time.monotonic() - started
-                if waited > self.slowest_wait_s:
-                    self.slowest_wait_s = waited
+                self.slowest_wait_s = max(self.slowest_wait_s, waited)
                 self._cv.notify_all()  # the new front must learn it is now first in line
                 return True
             finally:
@@ -197,10 +196,10 @@ class FairQueueLock:
 
     # -- context manager -------------------------------------------------------
 
-    def __enter__(self) -> "FairQueueLock":
+    def __enter__(self) -> FairQueueLock:
         self.acquire()
         return self
 
-    def __exit__(self, exc_type: Optional[Type[BaseException]], exc: Optional[BaseException],
-                 tb: Optional[TracebackType]) -> None:
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 tb: TracebackType | None) -> None:
         self.release()

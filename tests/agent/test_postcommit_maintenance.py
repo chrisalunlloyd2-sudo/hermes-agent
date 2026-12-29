@@ -63,7 +63,6 @@ def test_maintain_after_commit_absorbs_maintenance_failure_without_replaying_wri
         db.checkpoints += 1
         if db.checkpoints >= 3:
             raise OSError("wal busy past bound")
-        return None
 
     monkeypatch.setattr(db, "_try_wal_checkpoint", _third_checkpoint_fails, raising=False)
     monkeypatch.setattr(type(db), "_try_wal_checkpoint", type(db)._try_wal_checkpoint, raising=False)

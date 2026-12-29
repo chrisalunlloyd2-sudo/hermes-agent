@@ -151,9 +151,7 @@ def test_turn_lease_expires_at_reads_only_the_holders_row(backend, scope_a):
 
 def test_turn_lease_refresh_extends_the_expiry(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
-    start = clock.time()
     assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=TTL) is True
-    expires = start + TTL
     clock.advance(HALF)
     assert coord.refresh_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=300.0) is True
     clock.advance(TTL)  # past the original expiry, well inside the refreshed one
