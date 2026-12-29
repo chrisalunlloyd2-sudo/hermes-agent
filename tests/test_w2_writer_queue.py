@@ -291,3 +291,79 @@ def test_execute_write_refuses_when_front_cap_env_pulled_down(opened_store, monk
         with pytest.raises(WriterMutexTimeout):
             holder._execute_write(lambda conn: conn.execute("SELECT 1"), patience_s=5.0)
     assert time.monotonic() - t0 < 2.0, "front cap did not bound the wedged-holder wait"
+
+
+# --- opt05: queue telemetry and slow-hold / slow-wait warnings ----------------
+
+class _FakeDb:
+    """Duck-typed holder for the telemetry path: db_path + _writer_owner only."""
+
+    db_path = "C:/fake/state.db"
+    _writer_owner = None
+
+
+def test_queue_stats_count_grants_abandons_and_slowest_wait():
+    """``FairQueueLock.stats()`` is the queue's own evidence: grants, abandonments, the
+    slowest wait served and the live queue depth — no global instrumentation needed."""
+    lock = FairQueueLock()
+    assert lock.stats() == {"grants": 0, "abandons": 0, "slowest_wait_s": 0.0, "waiting": 0}
+
+    assert lock.acquire(blocking=False) is True  # uncontended fast path also counts
+    lock.release()
+    assert lock.acquire(timeout=1.0) is True
+    lock.release()
+    stats = lock.stats()
+    assert stats["grants"] == 2 and stats["abandons"] == 0 and stats["waiting"] == 0
+    assert stats["slowest_wait_s"] < 0.5
+
+    _hold_for_started = threading.Event()
+    _hold_for(lock, 0.4, ready=_hold_for_started)
+    assert _hold_for_started.wait(5), "holder never acquired the lock"
+    assert lock.acquire(timeout=0.05) is False  # abandons its ticket
+    stats = lock.stats()
+    assert stats["abandons"] == 1 and stats["grants"] == 3  # two above + the holder's
+
+
+def test_slow_hold_warns_with_site_and_queue_depth(monkeypatch, caplog):
+    """A holder that stays past the threshold is named in a WARNING — this is the line that
+    turns a 'compression commit took 600s' report into the offending write site."""
+    from persistence.sqlite._state import write as w
+
+    monkeypatch.setenv("VIPER_WRITE_QUEUE_SLOW_HOLD_S", "0.05")
+    monkeypatch.setenv("VIPER_WRITE_QUEUE_SLOW_WAIT_S", "3600")
+    monkeypatch.setattr(w, "_slow_logged_at", {})
+
+    lock = FairQueueLock()
+    with caplog.at_level("WARNING", logger="hermes_state"):
+        with w.writer_mutex_until(lock, time.monotonic() + 5, db=_FakeDb()):
+            time.sleep(0.12)
+    assert any("held the in-process writer mutex" in r.getMessage() for r in caplog.records)
+
+
+def test_slow_wait_warns_and_names_holder(monkeypatch, caplog):
+    """A waiter that WINS after a long wait is logged too, with the holder it waited on."""
+    from persistence.sqlite._state import write as w
+
+    monkeypatch.setenv("VIPER_WRITE_QUEUE_SLOW_WAIT_S", "0.05")
+    monkeypatch.setenv("VIPER_WRITE_QUEUE_SLOW_HOLD_S", "3600")
+    monkeypatch.setattr(w, "_slow_logged_at", {})
+
+    lock = FairQueueLock()
+    db = _FakeDb()
+    holder_ready = threading.Event()
+
+    def hold():
+        with w.writer_mutex_until(lock, time.monotonic() + 5, db=db):
+            holder_ready.set()
+            time.sleep(0.25)
+
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    assert holder_ready.wait(5), "holder never started"
+    with caplog.at_level("WARNING", logger="hermes_state"):
+        with w.writer_mutex_until(lock, time.monotonic() + 5, db=db, patient_front=True):
+            pass
+    t.join(5)
+    assert any("waited" in r.getMessage() and "writer mutex" in r.getMessage()
+               for r in caplog.records), "slow waiter that won was not reported"
+

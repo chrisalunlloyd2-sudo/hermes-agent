@@ -80,14 +80,25 @@ class FairQueueLock:
     AND no ticket is queued ahead of it.
     """
 
-    __slots__ = ("_cv", "_held", "_queue")
+    __slots__ = ("_cv", "_held", "_queue", "grants", "abandons", "slowest_wait_s")
 
     def __init__(self) -> None:
         self._cv = threading.Condition()
         self._held = False
         self._queue: deque[object] = deque()
+        # Cheap lock-local metrics (opt05, #178203 item 2): the write path exports these so a
+        # stall can be attributed to queueing before anyone has to reproduce it live.
+        self.grants = 0
+        self.abandons = 0
+        self.slowest_wait_s = 0.0
 
     # -- introspection ---------------------------------------------------------
+
+    def stats(self) -> dict[str, float]:
+        """Snapshot of the queue metrics: grants, abandonments and the slowest wait served."""
+        with self._cv:
+            return {"grants": self.grants, "abandons": self.abandons,
+                    "slowest_wait_s": self.slowest_wait_s, "waiting": len(self._queue)}
 
     def locked(self) -> bool:
         """``True`` while a holder owns the lock. ``threading.Lock.locked()`` semantics."""
@@ -131,6 +142,7 @@ class FairQueueLock:
                 if self._held or self._queue:
                     return False  # fairness: never barge in front of a queued ticket
                 self._held = True
+                self.grants += 1
                 return True
         if timeout is not None and timeout < 0:
             if timeout == -1:
@@ -140,6 +152,7 @@ class FairQueueLock:
         deadline = None if timeout is None else time.monotonic() + timeout
         front_deadline = (None if patient_front_s is None
                           else time.monotonic() + max(0.0, patient_front_s))
+        started = time.monotonic()
         ticket = object()
         with self._cv:
             self._queue.append(ticket)
@@ -158,6 +171,10 @@ class FairQueueLock:
                 # Grant: this ticket's one and only departure from the queue.
                 self._held = True
                 self._queue.popleft()
+                self.grants += 1
+                waited = time.monotonic() - started
+                if waited > self.slowest_wait_s:
+                    self.slowest_wait_s = waited
                 self._cv.notify_all()  # the new front must learn it is now first in line
                 return True
             finally:
@@ -168,6 +185,7 @@ class FairQueueLock:
                 except ValueError:
                     pass
                 else:
+                    self.abandons += 1
                     self._cv.notify_all()
 
     def release(self) -> None:
