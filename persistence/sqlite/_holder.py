@@ -56,7 +56,9 @@ from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.fair_queue_lock import FairQueueLock
-from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
+from persistence.sqlite._state.write import (
+    WriterMutexTimeout, maintain_after_commit, read_site, write_site, writer_mutex_until,
+)
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
@@ -73,7 +75,7 @@ from storage_user_copy import set_last_init_error
 
 from ._schema import (
     _enter_fts_fail_open, _fts_table_probe, _init_schema, _is_fts_write_corruption_error,
-    _meta_row, _try_incremental_merge_fts, declared_schema_drift,
+    _meta_row, declared_schema_drift,
 )
 from ._schema_ddl import FTS_STALE_KEY
 
@@ -1071,12 +1073,9 @@ class StoreHolder:
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
                             pass
                         raise
-                # Success — periodic best-effort checkpoint + FTS merge.
-                self._write_count += 1
-                if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
-                    self._try_wal_checkpoint()
-                if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
-                    _try_incremental_merge_fts(self)
+                # Success — periodic best-effort checkpoint + FTS merge (shared epilogue;
+                # never raises: the write is already committed).
+                maintain_after_commit(self)
                 return result
             except WriterMutexTimeout:
                 # No transaction began; preserve local contention attribution and never replay it.

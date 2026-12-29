@@ -145,9 +145,26 @@ def _log_writer_owner(db, waiter_site) -> None:
 
 
 def maintain_after_commit(db):
-    """Count committed writes and run due maintenance after releasing the writer mutex."""
+    """Count committed writes and run due maintenance after releasing the writer mutex.
+
+    The shared write epilogue (``StoreHolder._execute_write`` success path, opt03 of
+    #178203). Same cadences as before the call was moved here: one best-effort PASSIVE
+    checkpoint per ``db._CHECKPOINT_EVERY_N_WRITES`` commits and one bounded FTS5 merge
+    pass per ``_FTS_MERGE_EVERY_N_WRITES`` (merge, never 'optimize': a merge stops after
+    ~max_pages output pages and holds the lock for milliseconds, while 'optimize' takes
+    9-18 s per index on a 10 GB database and stays on the admin optimize-storage path).
+    Never raises: the write is already committed here, so no maintenance failure — even a
+    bare SystemError from the sqlite3 layer under cross-thread errmsg scrambling (#90734,
+    #85079) — may escape and make the caller replay an ambiguous, possibly-durable write."""
     db._write_count += 1
-    if db._write_count % db._CHECKPOINT_EVERY_N_WRITES == 0:
-        db._try_wal_checkpoint()
-    if db._write_count % db._FTS_MERGE_EVERY_N_WRITES == 0:
-        db._try_incremental_merge_fts()
+    try:
+        if db._write_count % db._CHECKPOINT_EVERY_N_WRITES == 0:
+            db._try_wal_checkpoint()
+        if db._write_count % db._FTS_MERGE_EVERY_N_WRITES == 0:
+            from persistence.sqlite._schema import _try_incremental_merge_fts
+            _try_incremental_merge_fts(db)
+    except BaseException as exc:  # health: allow BLE001 -- a committed write must never be replayed
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        logger.warning("Post-commit maintenance failed after write %d on %r: %s",
+                       db._write_count, db, exc)
