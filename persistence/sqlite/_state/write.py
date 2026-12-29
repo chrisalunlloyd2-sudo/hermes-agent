@@ -1,6 +1,7 @@
 """SessionDB write phases: local mutex patience and post-commit maintenance."""
 from contextlib import contextmanager
 import logging
+import os
 import sqlite3
 import sys
 import threading
@@ -105,19 +106,27 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None, patient_front=Fals
     if patient_front:
         from persistence.sqlite._state.fair_queue_lock import front_hold_max_s_from_env
         acquire_kwargs = {"patient_front_s": front_hold_max_s_from_env()}
-    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic()), **acquire_kwargs):
+    started = time.monotonic()
+    if not lock.acquire(timeout=max(0.0, deadline - started), **acquire_kwargs):
         if db is not None:
             _log_writer_owner(db, site)
         raise WriterMutexTimeout(
             "database is locked (in-process state.db writer mutex exceeded write patience)"
         )
+    waited = time.monotonic() - started
     if db is not None:
+        if waited >= _slow_wait_s():
+            _log_slow_wait(db, site, waited, lock)
         db._writer_owner = (threading.current_thread().name, site, time.monotonic())
+    held_since = time.monotonic()
     try:
         yield
     finally:
         if db is not None:
             db._writer_owner = None
+            held_for = time.monotonic() - held_since
+            if held_for >= _slow_hold_s():
+                _log_slow_hold(db, site, held_for, lock)
         lock.release()
 
 
@@ -141,6 +150,87 @@ def _log_writer_owner(db, waiter_site) -> None:
         "Logged at most once per %.0fs per database.",
         getattr(getattr(db, "db_path", None), "name", key), describe_site(waiter_site),
         threading.current_thread().name, holder, _OWNER_LOG_INTERVAL_S,
+    )
+
+
+# --- slow waiter / slow holder telemetry (opt05, #178203 item 2) -------------
+# A refused write names its holder, but the stall that hurts is the one nobody refuses: a
+# waiter that eventually wins after minutes, and the holder that took minutes. Both are
+# logged (rate-limited per database) so the next "compression commit took 600s" report has
+# the offending write site attached instead of a guess.
+
+_SLOW_LOG_INTERVAL_S = 10.0
+_slow_log_lock = threading.Lock()
+_slow_logged_at: dict[str, float] = {}
+
+DEFAULT_SLOW_WAIT_S = 2.0
+DEFAULT_SLOW_HOLD_S = 5.0
+
+
+def _slow_threshold_from_env(name: str, default: float) -> float:
+    """Env-tunable threshold in seconds; junk, NaN, inf and non-positive values fall back."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0.0:
+        return default
+    return max(0.05, min(value, 3600.0))
+
+
+def _slow_wait_s() -> float:
+    return _slow_threshold_from_env("VIPER_WRITE_QUEUE_SLOW_WAIT_S", DEFAULT_SLOW_WAIT_S)
+
+
+def _slow_hold_s() -> float:
+    return _slow_threshold_from_env("VIPER_WRITE_QUEUE_SLOW_HOLD_S", DEFAULT_SLOW_HOLD_S)
+
+
+def _slow_log_due(db, kind: str) -> bool:
+    key = f"{kind}|{getattr(db, 'db_path', '?')}"
+    now = time.monotonic()
+    with _slow_log_lock:
+        if now - _slow_logged_at.get(key, -_SLOW_LOG_INTERVAL_S) < _SLOW_LOG_INTERVAL_S:
+            return False
+        _slow_logged_at[key] = now
+    return True
+
+
+def _queue_stats(lock) -> dict:
+    stats = getattr(lock, "stats", None)
+    return stats() if callable(stats) else {}
+
+
+def _log_slow_wait(db, waiter_site, waited_s: float, lock) -> None:
+    """A waiter that WON took this long: the queue was backed up behind a slow holder."""
+    if not _slow_log_due(db, "wait"):
+        return
+    owner = getattr(db, "_writer_owner", None)
+    if owner is None:
+        holder = "an untracked holder (a read served on the writer connection, a checkpoint or maintenance)"
+    else:
+        name, site, since = owner
+        holder = f"thread {name!r} in {describe_site(site)} (held for {time.monotonic() - since:.1f}s)"
+    logger.warning(
+        "%s: write from %s waited %.1fs for the in-process writer mutex (%s waiter(s) queued; "
+        "holder: %s). Logged at most once per %.0fs per database.",
+        getattr(getattr(db, "db_path", None), "name", "state.db"), describe_site(waiter_site),
+        waited_s, _queue_stats(lock).get("waiting", "?"), holder, _SLOW_LOG_INTERVAL_S,
+    )
+
+
+def _log_slow_hold(db, holder_site, held_s: float, lock) -> None:
+    """A holder held the writer mutex this long: this is the write site to fix."""
+    if not _slow_log_due(db, "hold"):
+        return
+    logger.warning(
+        "%s: write from %s held the in-process writer mutex for %.1fs (%s waiter(s) queued). "
+        "A holder this slow starves every queued session; logged at most once per %.0fs per database.",
+        getattr(getattr(db, "db_path", None), "name", "state.db"), describe_site(holder_site),
+        held_s, _queue_stats(lock).get("waiting", "?"), _SLOW_LOG_INTERVAL_S,
     )
 
 
