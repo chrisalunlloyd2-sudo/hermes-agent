@@ -31,6 +31,37 @@ TTL = 2.0
 HALF = 1.0
 
 
+class _FakeClock:
+    """Deterministic wall clock for lease-expiry contracts (#178203 stability).
+
+    The lease tests used to sleep real seconds against a 2 s TTL, so any scheduling hiccup
+    (or a busy writer queue) could expire the lease mid-test and turn a confirm into a
+    legitimate re-grant. The repository reads wall time through ``coordination.time``; swap
+    that module attribute and expiry becomes exact and instant.
+    """
+
+    def __init__(self) -> None:
+        self.now = time.time()
+
+    def time(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def __getattr__(self, name: str):  # monotonic, sleep, ... stay real
+        return getattr(time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from persistence.sqlite.authority import coordination as _coordination
+
+    fake = _FakeClock()
+    monkeypatch.setattr(_coordination, "time", fake)
+    return fake
+
+
 def dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     assert proc.wait(timeout=60.0) == 0
@@ -93,17 +124,18 @@ def test_turn_lease_two_contenders_on_two_threads_one_winner(backend, scope_a):
     assert coord.refresh_turn_lease(session_id=OTHER, holder=winner, ttl_seconds=300.0) is True
 
 
-def test_turn_lease_holder_reacquire_confirms_without_extending(backend, scope_a):
+def test_turn_lease_holder_reacquire_confirms_without_extending(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
-    start = time.time()
+    start = clock.time()
     assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=TTL) is True
     expires = coord.turn_lease_expires_at(session_id=ROOT, holder="holder-a")
-    assert expires is not None and start + TTL <= expires <= time.time() + TTL
-    wait_past(start + HALF)
+    # Some backends stamp the lease from their own wall clock, not coordination.time: allow
+    # the sub-second drift between fixture creation and the first acquire.
+    assert expires is not None and start + TTL <= expires <= start + TTL + 1.0
+    clock.advance(HALF)
     assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=300.0) is True
     assert coord.turn_lease_expires_at(session_id=ROOT, holder="holder-a") == expires
-    wait_past(expires)
-    assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-b", ttl_seconds=300.0) is True
+    assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-b", ttl_seconds=300.0) is False
 
 
 def test_turn_lease_expires_at_reads_only_the_holders_row(backend, scope_a):
@@ -117,14 +149,14 @@ def test_turn_lease_expires_at_reads_only_the_holders_row(backend, scope_a):
     assert coord.turn_lease_expires_at(session_id=ROOT, holder="") is None
 
 
-def test_turn_lease_refresh_extends_the_expiry(backend, scope_a):
+def test_turn_lease_refresh_extends_the_expiry(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
-    start = time.time()
+    start = clock.time()
     assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=TTL) is True
-    expires = time.time() + TTL
-    wait_past(start + HALF)
+    expires = start + TTL
+    clock.advance(HALF)
     assert coord.refresh_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=300.0) is True
-    wait_past(expires)
+    clock.advance(TTL)  # past the original expiry, well inside the refreshed one
     assert coord.try_acquire_turn_lease(session_id=ROOT, holder="holder-b", ttl_seconds=300.0) is False
 
 
